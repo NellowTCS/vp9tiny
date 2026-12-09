@@ -14,10 +14,16 @@
 typedef struct
 {
     vp9_dev *d;
-    uint32_t off, bit;
+    uint32_t off, bit, len;
+    int error;
 } Rb;
 static uint32_t rb_bit(Rb *r)
 {
+    if ((r->bit >> 3) >= r->len)
+    {
+        r->error = 1;
+        return 0;
+    }
     uint8_t b;
     r->d->read(r->d->ctx, r->off + (r->bit >> 3), &b, 1);
     uint32_t v = (b >> (7 - (r->bit & 7))) & 1;
@@ -176,9 +182,10 @@ static void diff_update(Bool *b, uint8_t *p)
 /* frame header */
 static const uint8_t SEG_BITS[4] = {8, 6, 2, 0};
 static const int SEG_MAX[4] = {255, 63, 3, 0};
-static int parse_header(vp9_dev *d, uint32_t off, vp9_header *h)
+static int parse_header(
+    vp9_dev *d, uint32_t off, uint32_t len, const vp9_ref_state *refs, vp9_header *h)
 {
-    Rb r = {d, off, 0};
+    Rb r = {d, off, 0, len, 0};
     uint32_t i;
     *h = (vp9_header){0};
     if (rb_lit(&r, 2) != 2)
@@ -188,8 +195,26 @@ static int parse_header(vp9_dev *d, uint32_t off, vp9_header *h)
     if (p > 2)
         p += (int)rb_bit(&r);
     h->profile = p;
+    if (p != 0)
+        return VP9_UNSUPPORTED;
     if (rb_bit(&r))
-        return VP9_UNSUPPORTED; /* show_existing_frame */
+    {
+        h->show_existing = 1;
+        h->show = 1;
+        h->frame_to_show_map_idx = (uint8_t)rb_lit(&r, 3);
+        if (!refs)
+            return VP9_UNSUPPORTED;
+        if (!refs->valid[h->frame_to_show_map_idx])
+            return VP9_CORRUPT;
+        h->w = refs->w[h->frame_to_show_map_idx];
+        h->h = refs->h[h->frame_to_show_map_idx];
+        h->render_w = h->w;
+        h->render_h = h->h;
+        h->mi_cols = (h->w + 7) >> 3;
+        h->mi_rows = (h->h + 7) >> 3;
+        h->hdr_bytes = (r.bit + 7) >> 3;
+        return r.error ? VP9_CORRUPT : VP9_OK;
+    }
     h->key = rb_bit(&r) == 0;
     h->show = (int)rb_bit(&r);
     h->err_res = (int)rb_bit(&r);
@@ -204,6 +229,7 @@ static int parse_header(vp9_dev *d, uint32_t off, vp9_header *h)
         rb_bit(&r);
         h->w = rb_lit(&r, 16) + 1;
         h->h = rb_lit(&r, 16) + 1;
+        h->refresh_frame_flags = 0xff;
         if (rb_bit(&r))
             rb_lit(&r, 32);
     }
@@ -211,19 +237,64 @@ static int parse_header(vp9_dev *d, uint32_t off, vp9_header *h)
     {
         h->intra_only = h->show ? 0 : (int)rb_bit(&r);
         if (!h->err_res)
-            rb_lit(&r, 2);
-        if (!h->intra_only)
-            return VP9_UNSUPPORTED; /* inter frames: next milestone */
-        if (rb_lit(&r, 24) != 0x498342)
-            return VP9_BAD_SYNC;
-        if (p != 0)
-            return VP9_UNSUPPORTED;
-        rb_lit(&r, 8);
-        h->w = rb_lit(&r, 16) + 1;
-        h->h = rb_lit(&r, 16) + 1;
-        if (rb_bit(&r))
-            rb_lit(&r, 32);
+            h->reset_frame_context = (int)rb_lit(&r, 2);
+        if (h->intra_only)
+        {
+            if (rb_lit(&r, 24) != 0x498342)
+                return VP9_BAD_SYNC;
+            if (p != 0)
+                return VP9_UNSUPPORTED;
+            h->refresh_frame_flags = (uint8_t)rb_lit(&r, 8);
+            h->w = rb_lit(&r, 16) + 1;
+            h->h = rb_lit(&r, 16) + 1;
+            if (rb_bit(&r))
+            {
+                h->render_w = rb_lit(&r, 16) + 1;
+                h->render_h = rb_lit(&r, 16) + 1;
+            }
+        }
+        else
+        {
+            h->refresh_frame_flags = (uint8_t)rb_lit(&r, 8);
+            for (i = 0; i < 3; i++)
+            {
+                h->ref_frame_idx[i] = (uint8_t)rb_lit(&r, 3);
+                h->ref_frame_sign_bias[i] = (uint8_t)rb_bit(&r);
+                if (!refs)
+                    return VP9_UNSUPPORTED;
+                if (!refs->valid[h->ref_frame_idx[i]])
+                    return VP9_CORRUPT;
+            }
+            int found_ref = 0;
+            for (i = 0; i < 3; i++)
+            {
+                if (rb_bit(&r))
+                {
+                    uint8_t slot = h->ref_frame_idx[i];
+                    h->w = refs->w[slot];
+                    h->h = refs->h[slot];
+                    found_ref = 1;
+                    break;
+                }
+            }
+            if (!found_ref)
+            {
+                h->w = rb_lit(&r, 16) + 1;
+                h->h = rb_lit(&r, 16) + 1;
+            }
+            if (rb_bit(&r))
+            {
+                h->render_w = rb_lit(&r, 16) + 1;
+                h->render_h = rb_lit(&r, 16) + 1;
+            }
+            h->allow_high_precision_mv = (int)rb_bit(&r);
+            h->interpolation_filter = rb_bit(&r) ? 4 : (int)rb_lit(&r, 2);
+        }
     }
+    if (!h->render_w)
+        h->render_w = h->w;
+    if (!h->render_h)
+        h->render_h = h->h;
     if (!h->err_res)
     {
         h->refresh_ctx = (int)rb_bit(&r);
@@ -307,7 +378,9 @@ static int parse_header(vp9_dev *d, uint32_t off, vp9_header *h)
         h->log2_tr += rb_bit(&r);
     h->comp_size = rb_lit(&r, 16);
     h->hdr_bytes = (r.bit + 7) >> 3;
-    return VP9_OK;
+    if (h->hdr_bytes > len || h->comp_size > len - h->hdr_bytes)
+        return VP9_CORRUPT;
+    return r.error ? VP9_CORRUPT : VP9_OK;
 }
 
 /* block tables */
@@ -1117,9 +1190,11 @@ static int decode_intra(vp9_dev *d,
     (void)rc;
     (void)sink;
     (void)su;
-    int e = parse_header(d, off, h);
+    int e = parse_header(d, off, len, 0, h);
     if (e)
         return e;
+    if (h->show_existing || (!h->key && !h->intra_only))
+        return VP9_UNSUPPORTED;
     if (h->mi_cols > MAXW_MI)
         return VP9_TOO_WIDE;
     if (h->log2_tc || h->log2_tr)
@@ -1211,6 +1286,25 @@ int vp9_decode_intra_frame(
     vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s, vp9_recon *rc)
 {
     return decode_intra(d, off, len, h, s, rc, 0, 0);
+}
+int vp9_parse_frame_header(
+    vp9_dev *d, uint32_t off, uint32_t len, const vp9_ref_state *refs, vp9_header *h)
+{
+    return parse_header(d, off, len, refs, h);
+}
+void vp9_ref_state_update(vp9_ref_state *refs, const vp9_header *h)
+{
+    if (!refs || !h || h->show_existing)
+        return;
+    for (uint32_t slot = 0; slot < VP9_REF_SLOTS; slot++)
+    {
+        if (h->refresh_frame_flags & (1u << slot))
+        {
+            refs->valid[slot] = 1;
+            refs->w[slot] = h->w;
+            refs->h[slot] = h->h;
+        }
+    }
 }
 int vp9_parse_intra_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s)
 {

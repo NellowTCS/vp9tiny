@@ -19,6 +19,12 @@ if(BUILD_TESTING)
         NAME vp9tiny_parse_tiny
         COMMAND vp9tiny "${CMAKE_CURRENT_SOURCE_DIR}/clips/tiny.ivf"
     )
+    add_executable(vp9tiny_test_frame_header
+        tests/test_frame_header.c
+        src/vp9tiny.c
+    )
+    target_include_directories(vp9tiny_test_frame_header PRIVATE src)
+    add_test(NAME vp9tiny_frame_header COMMAND vp9tiny_test_frame_header)
 endif()
 
 set(VPX_SRC "$ENV{VPX_SRC}" CACHE PATH "Path to a libvpx source checkout")
