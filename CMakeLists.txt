@@ -25,6 +25,10 @@ if(BUILD_TESTING)
     )
     target_include_directories(vp9tiny_test_frame_header PRIVATE src)
     add_test(NAME vp9tiny_frame_header COMMAND vp9tiny_test_frame_header)
+    add_test(
+        NAME vp9tiny_row_checkpoints
+        COMMAND vp9tiny_test_frame_header "${CMAKE_CURRENT_SOURCE_DIR}/clips/kf_128x96.ivf"
+    )
 endif()
 
 set(VPX_SRC "$ENV{VPX_SRC}" CACHE PATH "Path to a libvpx source checkout")

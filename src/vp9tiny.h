@@ -80,6 +80,21 @@ extern "C"
         uint8_t col, row;
     } vp9_tile_index_entry;
     typedef int (*vp9_tile_index_sink)(void *ctx, const vp9_tile_index_entry *tile);
+    typedef struct
+    {
+        uint32_t frame_id, sb_row, mi_cols;
+        uint32_t tile_offset, tile_size;
+        uint32_t compressed_header_offset, compressed_header_size;
+        uint32_t blocks, eob_sum, nz_blocks;
+        uint32_t bool_value, bool_range, bool_pos, bool_end, bool_over;
+        uint8_t bool_cur, bool_bits, bool_wpos, bool_wlen, bool_window[16];
+        int tx_mode;
+        const uint8_t *above_partition, *above_skip, *above_tx, *above_mode;
+        const uint8_t *above_nz[3];
+        uint32_t above_partition_size, above_skip_size, above_tx_size;
+        uint32_t above_mode_size, above_nz_size;
+    } vp9_row_checkpoint;
+    typedef int (*vp9_row_checkpoint_sink)(void *ctx, const vp9_row_checkpoint *checkpoint);
     /* optional reconstruction (needs frame buffers; enable with -DVP9_RECON) */
     typedef struct
     {
@@ -111,6 +126,17 @@ extern "C"
     /* Streams tile boundaries in raster order; nonzero sink results return VP9_IO_ERROR. */
     int vp9_index_frame_tiles(
         vp9_dev *d, const vp9_index_entry *frame, vp9_tile_index_sink sink, void *ctx);
+    /* Emits keyframe row checkpoints; context pointers are valid only during the callback. */
+    int vp9_index_intra_rows(vp9_dev *d,
+                             uint32_t off,
+                             uint32_t len,
+                             uint32_t frame_id,
+                             vp9_header *h,
+                             vp9_stats *s,
+                             vp9_row_checkpoint_sink sink,
+                             void *ctx);
+    int vp9_parse_intra_resume(
+        vp9_dev *d, const vp9_header *h, const vp9_row_checkpoint *checkpoint, vp9_stats *s);
     int vp9_parse_intra_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s);
     typedef void (*vp9_sink)(
         void *u, int plane, int x, int y, int w, int h, const uint8_t *src, int stride);

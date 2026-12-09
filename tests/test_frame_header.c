@@ -1,4 +1,6 @@
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "vp9tiny.h"
@@ -29,6 +31,20 @@ typedef struct
     uint32_t count;
     int fail;
 } TileCollector;
+
+typedef struct
+{
+    vp9_row_checkpoint checkpoint;
+    uint8_t above_partition[72], above_skip[72], above_tx[72], above_mode[144];
+    uint8_t above_nz[3][144];
+} SavedRowCheckpoint;
+
+typedef struct
+{
+    uint32_t count;
+    SavedRowCheckpoint rows[16];
+    int fail;
+} RowCollector;
 
 static void put_bits(BitWriter *w, uint32_t value, int n)
 {
@@ -155,7 +171,114 @@ static int collect_tile(void *ctx, const vp9_tile_index_entry *tile)
     return 0;
 }
 
-int main(void)
+static int collect_row(void *ctx, const vp9_row_checkpoint *checkpoint)
+{
+    RowCollector *collector = ctx;
+    if (collector->fail || collector->count == 16 || checkpoint->frame_id != 77 ||
+        checkpoint->mi_cols != 16 ||
+        checkpoint->bool_range < 128 || checkpoint->bool_bits > 8 ||
+        checkpoint->bool_wpos > checkpoint->bool_wlen || !checkpoint->above_partition ||
+        !checkpoint->above_skip || !checkpoint->above_tx || !checkpoint->above_mode ||
+        !checkpoint->above_nz[0] || !checkpoint->above_nz[1] || !checkpoint->above_nz[2] ||
+        checkpoint->above_partition_size != 24 || checkpoint->above_mode_size != 48 ||
+        checkpoint->above_nz_size != 48 ||
+        checkpoint->bool_end != checkpoint->tile_offset + checkpoint->tile_size)
+        return 1;
+    SavedRowCheckpoint *saved = &collector->rows[collector->count];
+    saved->checkpoint = *checkpoint;
+    if (checkpoint->above_partition_size > sizeof(saved->above_partition) ||
+        checkpoint->above_mode_size > sizeof(saved->above_mode) ||
+        checkpoint->above_nz_size > sizeof(saved->above_nz[0]))
+        return 1;
+    memcpy(saved->above_partition,
+           checkpoint->above_partition,
+           checkpoint->above_partition_size);
+    memcpy(saved->above_skip, checkpoint->above_skip, checkpoint->above_skip_size);
+    memcpy(saved->above_tx, checkpoint->above_tx, checkpoint->above_tx_size);
+    memcpy(saved->above_mode, checkpoint->above_mode, checkpoint->above_mode_size);
+    for (int p = 0; p < 3; p++)
+        memcpy(saved->above_nz[p], checkpoint->above_nz[p], checkpoint->above_nz_size);
+    saved->checkpoint.above_partition = saved->above_partition;
+    saved->checkpoint.above_skip = saved->above_skip;
+    saved->checkpoint.above_tx = saved->above_tx;
+    saved->checkpoint.above_mode = saved->above_mode;
+    for (int p = 0; p < 3; p++)
+        saved->checkpoint.above_nz[p] = saved->above_nz[p];
+    collector->count++;
+    return 0;
+}
+
+static int test_row_checkpoints(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 1;
+    if (fseek(f, 0, SEEK_END))
+    {
+        fclose(f);
+        return 1;
+    }
+    long file_size = ftell(f);
+    if (file_size < 44 || fseek(f, 0, SEEK_SET))
+    {
+        fclose(f);
+        return 1;
+    }
+    uint8_t *data = malloc((size_t)file_size);
+    if (!data || fread(data, 1, (size_t)file_size, f) != (size_t)file_size)
+    {
+        free(data);
+        fclose(f);
+        return 1;
+    }
+    fclose(f);
+    uint32_t frame_size = (uint32_t)data[32] | (uint32_t)data[33] << 8 |
+                          (uint32_t)data[34] << 16 | (uint32_t)data[35] << 24;
+    if (frame_size > (uint32_t)file_size - 44)
+    {
+        free(data);
+        return 1;
+    }
+    Memory mem = {data, (uint32_t)file_size, 0};
+    vp9_dev dev = {&mem, read_memory};
+    vp9_header h;
+    vp9_stats stats;
+    RowCollector collector = {0};
+    int e = vp9_index_intra_rows(
+        &dev, 44, frame_size, 77, &h, &stats, collect_row, &collector);
+    int expected_rows = (int)((h.mi_rows + 7) >> 3);
+    int ok = e == VP9_OK && h.key && h.w == 128 && h.h == 96 && collector.count == 2 &&
+             expected_rows == 2 && collector.rows[0].checkpoint.sb_row == 0 &&
+             collector.rows[1].checkpoint.sb_row == 1 &&
+             collector.rows[0].checkpoint.bool_pos <= collector.rows[1].checkpoint.bool_pos;
+    for (uint32_t i = 0; ok && i < collector.count; i++)
+    {
+        vp9_stats resumed;
+        const vp9_row_checkpoint *checkpoint = &collector.rows[i].checkpoint;
+        e = vp9_parse_intra_resume(&dev, &h, checkpoint, &resumed);
+        ok = e == VP9_OK && resumed.blocks == stats.blocks && resumed.eob_sum == stats.eob_sum &&
+             resumed.nz_blocks == stats.nz_blocks && resumed.tile_bytes == stats.tile_bytes &&
+             resumed.consumed == stats.consumed && resumed.over == stats.over &&
+             resumed.tx_mode == stats.tx_mode;
+    }
+    if (ok)
+    {
+        vp9_row_checkpoint invalid = collector.rows[0].checkpoint;
+        invalid.bool_range = 0;
+        vp9_stats resumed;
+        ok = vp9_parse_intra_resume(&dev, &h, &invalid, &resumed) == VP9_CORRUPT;
+    }
+    if (ok)
+    {
+        collector.fail = 1;
+        ok = vp9_index_intra_rows(
+                 &dev, 44, frame_size, 77, &h, &stats, collect_row, &collector) == VP9_IO_ERROR;
+    }
+    free(data);
+    return ok ? 0 : 1;
+}
+
+int main(int argc, char **argv)
 {
     vp9_ref_state refs = {0};
     vp9_header h;
@@ -262,5 +385,7 @@ int main(void)
     tile_bytes[3] = 2;
     collector.fail = 1;
     CHECK(vp9_index_frame_tiles(&tile_dev, &tile_frame, collect_tile, &collector) == VP9_IO_ERROR);
+    if (argc > 1)
+        return test_row_checkpoints(argv[1]);
     return 0;
 }

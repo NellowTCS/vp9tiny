@@ -918,6 +918,26 @@ static int read_compressed(Bool *b, const vp9_header *h, Probs *p)
         diff_update(b, &p->skip[k]);
     return tx_mode;
 }
+static void init_intra_probs(Probs *p)
+{
+    for (int i = 0; i < 4 * 2 * 36 * 3; i++)
+        p->coef[i] = DEFAULT_COEF_PROBS[(i / 108) * 216 + (i % 108)];
+    p->skip[0] = 192;
+    p->skip[1] = 128;
+    p->skip[2] = 64;
+    p->tx8[0][0] = 100;
+    p->tx8[1][0] = 66;
+    p->tx16[0][0] = 20;
+    p->tx16[0][1] = 152;
+    p->tx16[1][0] = 15;
+    p->tx16[1][1] = 101;
+    p->tx32[0][0] = 3;
+    p->tx32[0][1] = 136;
+    p->tx32[0][2] = 37;
+    p->tx32[1][0] = 5;
+    p->tx32[1][1] = 52;
+    p->tx32[1][2] = 13;
+}
 
 #ifdef VP9_RECON
 #ifndef LEAN_MAXW
@@ -1187,7 +1207,10 @@ static int decode_intra(vp9_dev *d,
                         vp9_stats *s,
                         vp9_recon *rc,
                         vp9_sink sink,
-                        void *su)
+                        void *su,
+                        uint32_t frame_id,
+                        vp9_row_checkpoint_sink checkpoint_sink,
+                        void *checkpoint_ctx)
 {
     (void)rc;
     (void)sink;
@@ -1197,28 +1220,14 @@ static int decode_intra(vp9_dev *d,
         return e;
     if (h->show_existing || (!h->key && !h->intra_only))
         return VP9_UNSUPPORTED;
+    if (checkpoint_sink && !h->key)
+        return VP9_UNSUPPORTED;
     if (h->mi_cols > MAXW_MI)
         return VP9_TOO_WIDE;
     if (h->log2_tc || h->log2_tr)
         return VP9_UNSUPPORTED;
     Probs probs;
-    for (int i = 0; i < 4 * 2 * 36 * 3; i++)
-        probs.coef[i] = DEFAULT_COEF_PROBS[(i / 108) * 216 + (i % 108)];
-    probs.skip[0] = 192;
-    probs.skip[1] = 128;
-    probs.skip[2] = 64;
-    probs.tx8[0][0] = 100;
-    probs.tx8[1][0] = 66;
-    probs.tx16[0][0] = 20;
-    probs.tx16[0][1] = 152;
-    probs.tx16[1][0] = 15;
-    probs.tx16[1][1] = 101;
-    probs.tx32[0][0] = 3;
-    probs.tx32[0][1] = 136;
-    probs.tx32[0][2] = 37;
-    probs.tx32[1][0] = 5;
-    probs.tx32[1][1] = 52;
-    probs.tx32[1][2] = 13;
+    init_intra_probs(&probs);
     uint32_t cstart = off + h->hdr_bytes;
     Bool cb;
     if ((e = bool_init(&cb, d, cstart, h->comp_size)))
@@ -1274,6 +1283,45 @@ static int decode_intra(vp9_dev *d,
             for (int p2 = 0; p2 < 3; p2++)
                 for (int i = 0; i < 16; i++)
                     t.l_nz[p2][i] = 0;
+            if (checkpoint_sink)
+            {
+                vp9_row_checkpoint checkpoint = {0};
+                checkpoint.frame_id = frame_id;
+                checkpoint.sb_row = mr >> 3;
+                checkpoint.mi_cols = h->mi_cols;
+                checkpoint.tile_offset = tstart;
+                checkpoint.tile_size = tsize;
+                checkpoint.compressed_header_offset = cstart;
+                checkpoint.compressed_header_size = h->comp_size;
+                checkpoint.blocks = t.st.blocks;
+                checkpoint.eob_sum = t.st.eob_sum;
+                checkpoint.nz_blocks = t.st.nz_blocks;
+                checkpoint.bool_value = t.b.value;
+                checkpoint.bool_range = t.b.range;
+                checkpoint.bool_pos = t.b.pos;
+                checkpoint.bool_end = t.b.end;
+                checkpoint.bool_over = t.b.over;
+                checkpoint.bool_cur = t.b.cur;
+                checkpoint.bool_bits = t.b.bits;
+                checkpoint.bool_wpos = t.b.wpos;
+                checkpoint.bool_wlen = t.b.wlen;
+                for (int i = 0; i < 16; i++)
+                    checkpoint.bool_window[i] = t.b.win[i];
+                checkpoint.tx_mode = tx_mode;
+                checkpoint.above_partition = t.a_part;
+                checkpoint.above_skip = t.a_skip;
+                checkpoint.above_tx = t.a_tx;
+                checkpoint.above_mode = t.a_mode;
+                checkpoint.above_partition_size = h->mi_cols + 8;
+                checkpoint.above_skip_size = h->mi_cols + 8;
+                checkpoint.above_tx_size = h->mi_cols + 8;
+                checkpoint.above_mode_size = 2 * h->mi_cols + 16;
+                for (int p = 0; p < 3; p++)
+                    checkpoint.above_nz[p] = t.a_nz[p];
+                checkpoint.above_nz_size = 2 * h->mi_cols + 16;
+                if (checkpoint_sink(checkpoint_ctx, &checkpoint))
+                    return VP9_IO_ERROR;
+            }
             for (uint32_t mc = 0; mc < h->mi_cols; mc += 8)
                 decode_partition(&t, mr, mc, 3);
         }
@@ -1287,7 +1335,7 @@ static int decode_intra(vp9_dev *d,
 int vp9_decode_intra_frame(
     vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s, vp9_recon *rc)
 {
-    return decode_intra(d, off, len, h, s, rc, 0, 0);
+    return decode_intra(d, off, len, h, s, rc, 0, 0, 0, 0, 0);
 }
 int vp9_parse_frame_header(
     vp9_dev *d, uint32_t off, uint32_t len, const vp9_ref_state *refs, vp9_header *h)
@@ -1417,12 +1465,116 @@ int vp9_index_frame_tiles(
 }
 int vp9_parse_intra_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s)
 {
-    return decode_intra(d, off, len, h, s, 0, 0, 0);
+    return decode_intra(d, off, len, h, s, 0, 0, 0, 0, 0, 0);
 }
 #ifdef VP9_RECON
 int vp9_lean_decode_intra(
     vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s, vp9_sink sink, void *su)
 {
-    return decode_intra(d, off, len, h, s, 0, sink, su);
+    return decode_intra(d, off, len, h, s, 0, sink, su, 0, 0, 0);
 }
 #endif
+int vp9_index_intra_rows(vp9_dev *d,
+                         uint32_t off,
+                         uint32_t len,
+                         uint32_t frame_id,
+                         vp9_header *h,
+                         vp9_stats *s,
+                         vp9_row_checkpoint_sink sink,
+                         void *ctx)
+{
+    if (!d || !d->read || !sink || !h || !s)
+        return VP9_CORRUPT;
+    return decode_intra(d, off, len, h, s, 0, 0, 0, frame_id, sink, ctx);
+}
+int vp9_parse_intra_resume(
+    vp9_dev *d, const vp9_header *h, const vp9_row_checkpoint *checkpoint, vp9_stats *s)
+{
+    if (!d || !d->read || !h || !checkpoint || !s || !h->key || h->log2_tc || h->log2_tr ||
+        h->mi_cols > MAXW_MI || checkpoint->mi_cols != h->mi_cols ||
+        checkpoint->sb_row >= ((h->mi_rows + 7) >> 3) || checkpoint->tx_mode < 0 ||
+        checkpoint->tx_mode > 4 || checkpoint->above_partition_size != h->mi_cols + 8 ||
+        checkpoint->above_skip_size != h->mi_cols + 8 ||
+        checkpoint->above_tx_size != h->mi_cols + 8 ||
+        checkpoint->above_mode_size != 2 * h->mi_cols + 16 ||
+        checkpoint->above_nz_size != 2 * h->mi_cols + 16 || !checkpoint->above_partition ||
+        !checkpoint->above_skip || !checkpoint->above_tx || !checkpoint->above_mode ||
+        !checkpoint->above_nz[0] || !checkpoint->above_nz[1] || !checkpoint->above_nz[2] ||
+        checkpoint->tile_offset > UINT32_MAX - checkpoint->tile_size ||
+        checkpoint->bool_end != checkpoint->tile_offset + checkpoint->tile_size ||
+        checkpoint->compressed_header_size != h->comp_size ||
+        checkpoint->compressed_header_offset >
+            UINT32_MAX - checkpoint->compressed_header_size ||
+        checkpoint->compressed_header_offset + checkpoint->compressed_header_size !=
+            checkpoint->tile_offset ||
+        checkpoint->bool_pos < checkpoint->tile_offset ||
+        checkpoint->bool_pos > checkpoint->bool_end || checkpoint->bool_range < 128 ||
+        checkpoint->bool_range > 255 || checkpoint->bool_bits > 8 ||
+        checkpoint->bool_wpos > checkpoint->bool_wlen || checkpoint->bool_wlen > 16)
+        return VP9_CORRUPT;
+
+    Probs probs;
+    init_intra_probs(&probs);
+    Bool compressed;
+    int e = bool_init(
+        &compressed, d, checkpoint->compressed_header_offset, checkpoint->compressed_header_size);
+    if (e)
+        return e;
+    int tx_mode = read_compressed(&compressed, h, &probs);
+    if (compressed.over || tx_mode != checkpoint->tx_mode)
+        return VP9_CORRUPT;
+
+    Tile t;
+    t.h = h;
+    t.p = &probs;
+    t.tx_mode = tx_mode;
+    uint8_t *z = (uint8_t *)&t.a_part;
+    for (uint32_t i = 0; i < sizeof(Tile) - ((uint8_t *)&t.a_part - (uint8_t *)&t); i++)
+        z[i] = 0;
+    t.b.d = d;
+    t.b.value = checkpoint->bool_value;
+    t.b.range = checkpoint->bool_range;
+    t.b.pos = checkpoint->bool_pos;
+    t.b.end = checkpoint->bool_end;
+    t.b.cur = checkpoint->bool_cur;
+    t.b.bits = checkpoint->bool_bits;
+    t.b.wpos = checkpoint->bool_wpos;
+    t.b.wlen = checkpoint->bool_wlen;
+    t.b.over = checkpoint->bool_over;
+    for (int i = 0; i < 16; i++)
+        t.b.win[i] = checkpoint->bool_window[i];
+    t.st.blocks = checkpoint->blocks;
+    t.st.eob_sum = checkpoint->eob_sum;
+    t.st.nz_blocks = checkpoint->nz_blocks;
+    t.st.tile_bytes = checkpoint->tile_size;
+    t.st.tx_mode = tx_mode;
+    for (uint32_t i = 0; i < checkpoint->above_partition_size; i++)
+    {
+        t.a_part[i] = checkpoint->above_partition[i];
+        t.a_skip[i] = checkpoint->above_skip[i];
+        t.a_tx[i] = checkpoint->above_tx[i];
+    }
+    for (uint32_t i = 0; i < checkpoint->above_mode_size; i++)
+    {
+        t.a_mode[i] = checkpoint->above_mode[i];
+        for (int p = 0; p < 3; p++)
+            t.a_nz[p][i] = checkpoint->above_nz[p][i];
+    }
+
+    for (uint32_t mr = checkpoint->sb_row << 3; mr < h->mi_rows; mr += 8)
+    {
+        for (int i = 0; i < 8; i++)
+            t.l_part[i] = t.l_skip[i] = t.l_tx[i] = 0;
+        for (int i = 0; i < 16; i++)
+            t.l_mode[i] = 0;
+        for (int p = 0; p < 3; p++)
+            for (int i = 0; i < 16; i++)
+                t.l_nz[p][i] = 0;
+        for (uint32_t mc = 0; mc < h->mi_cols; mc += 8)
+            decode_partition(&t, mr, mc, 3);
+    }
+    *s = t.st;
+    s->consumed = bool_consumed(&t.b, checkpoint->tile_offset);
+    s->over = t.b.over;
+    return VP9_OK;
+}
