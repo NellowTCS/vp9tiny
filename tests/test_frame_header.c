@@ -20,6 +20,7 @@ typedef struct
 {
     const uint8_t *bytes;
     uint32_t len;
+    uint32_t base;
 } Memory;
 
 static void put_bits(BitWriter *w, uint32_t value, int n)
@@ -36,12 +37,13 @@ static void read_memory(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
 {
     Memory *mem = ctx;
     memset(buf, 0, n);
-    if (off < mem->len)
+    if (off >= mem->base && off - mem->base < mem->len)
     {
-        uint32_t available = mem->len - off;
+        uint32_t relative = off - mem->base;
+        uint32_t available = mem->len - relative;
         if (n > available)
             n = available;
-        memcpy(buf, mem->bytes + off, n);
+        memcpy(buf, mem->bytes + relative, n);
     }
 }
 
@@ -128,10 +130,11 @@ static BitWriter make_show_existing(uint8_t slot)
     return w;
 }
 
-static vp9_dev make_device(Memory *mem, const BitWriter *w)
+static vp9_dev make_device(Memory *mem, const BitWriter *w, uint32_t base)
 {
     mem->bytes = w->bytes;
     mem->len = (w->bit + 7) >> 3;
+    mem->base = base;
     vp9_dev dev = {mem, read_memory};
     return dev;
 }
@@ -142,51 +145,78 @@ int main(void)
     vp9_header h;
     Memory mem;
     BitWriter w = make_keyframe(64, 48);
-    vp9_dev dev = make_device(&mem, &w);
+    vp9_dev dev = make_device(&mem, &w, 0);
     CHECK(vp9_parse_frame_header(&dev, 0, mem.len, &refs, &h) == VP9_OK);
     CHECK(h.key && h.w == 64 && h.h == 48);
     CHECK(h.render_w == 64 && h.render_h == 48);
     CHECK(h.refresh_frame_flags == 0xff);
-    vp9_ref_state_update(&refs, &h);
+    vp9_ref_state_update(&refs, &h, 100);
     for (int slot = 0; slot < VP9_REF_SLOTS; slot++)
-        CHECK(refs.valid[slot] && refs.w[slot] == 64 && refs.h[slot] == 48);
+        CHECK(refs.valid[slot] && refs.w[slot] == 64 && refs.h[slot] == 48 &&
+              refs.frame_id[slot] == 100);
 
     w = make_interframe(1);
-    dev = make_device(&mem, &w);
+    dev = make_device(&mem, &w, 0);
     CHECK(vp9_parse_frame_header(&dev, 0, mem.len, &refs, &h) == VP9_OK);
     CHECK(!h.key && !h.intra_only && h.w == 64 && h.h == 48);
     CHECK(h.refresh_frame_flags == 2 && h.ref_frame_idx[1] == 1);
     CHECK(h.ref_frame_sign_bias[1] == 1);
     CHECK(h.allow_high_precision_mv && h.interpolation_filter == 4);
-    vp9_ref_state_update(&refs, &h);
-    CHECK(refs.w[1] == 64 && refs.h[1] == 48);
+    CHECK(h.ref_frame_id[0] == 100 && h.ref_frame_id[1] == 100 &&
+          h.ref_frame_id[2] == 100);
+    vp9_ref_state_update(&refs, &h, 101);
+    CHECK(refs.w[1] == 64 && refs.h[1] == 48 && refs.frame_id[1] == 101);
 
     vp9_ref_state empty = {0};
     CHECK(vp9_parse_frame_header(&dev, 0, mem.len, &empty, &h) == VP9_CORRUPT);
 
     w = make_interframe(0);
-    dev = make_device(&mem, &w);
+    dev = make_device(&mem, &w, 0);
     CHECK(vp9_parse_frame_header(&dev, 0, mem.len, &refs, &h) == VP9_OK);
     CHECK(h.w == 80 && h.h == 60);
     CHECK(h.render_w == 40 && h.render_h == 30);
     CHECK(h.interpolation_filter == 3);
-    vp9_ref_state_update(&refs, &h);
-    CHECK(refs.w[1] == 80 && refs.h[1] == 60);
+    vp9_ref_state_update(&refs, &h, 102);
+    CHECK(refs.w[1] == 80 && refs.h[1] == 60 && refs.frame_id[1] == 102);
 
     w = make_show_existing(1);
-    dev = make_device(&mem, &w);
+    dev = make_device(&mem, &w, 0);
     CHECK(vp9_parse_frame_header(&dev, 0, mem.len, &refs, &h) == VP9_OK);
     CHECK(h.show_existing && h.show && h.frame_to_show_map_idx == 1);
-    CHECK(h.w == 80 && h.h == 60);
+    CHECK(h.w == 80 && h.h == 60 && h.show_existing_frame_id == 102);
     uint8_t slot_width_before = refs.valid[1];
-    vp9_ref_state_update(&refs, &h);
-    CHECK(refs.valid[1] == slot_width_before && refs.w[1] == 80 && refs.h[1] == 60);
+    vp9_ref_state_update(&refs, &h, 103);
+    CHECK(refs.valid[1] == slot_width_before && refs.w[1] == 80 && refs.h[1] == 60 &&
+          refs.frame_id[1] == 102);
 
     w = make_show_existing(7);
-    dev = make_device(&mem, &w);
+    dev = make_device(&mem, &w, 0);
     CHECK(vp9_parse_frame_header(&dev, 0, mem.len, &refs, &h) == VP9_OK);
-    CHECK(h.show_existing && h.frame_to_show_map_idx == 7);
+    CHECK(h.show_existing && h.frame_to_show_map_idx == 7 && h.show_existing_frame_id == 100);
 
     CHECK(vp9_parse_frame_header(&dev, 0, mem.len, &empty, &h) == VP9_CORRUPT);
+
+    vp9_indexer indexer;
+    vp9_index_entry entry;
+    vp9_indexer_init(&indexer);
+    w = make_keyframe(64, 48);
+    dev = make_device(&mem, &w, 0);
+    CHECK(vp9_indexer_add_frame(&indexer, &dev, 0, mem.len, &entry) == VP9_OK);
+    CHECK(entry.frame_id == 0 && entry.frame_offset == 0 && entry.frame_size == mem.len);
+    CHECK(entry.flags == (VP9_INDEX_KEY | VP9_INDEX_SHOW));
+
+    w = make_interframe(1);
+    dev = make_device(&mem, &w, 40);
+    CHECK(vp9_indexer_add_frame(&indexer, &dev, 40, mem.len, &entry) == VP9_OK);
+    CHECK(entry.frame_id == 1 && entry.frame_offset == 40);
+    CHECK(entry.ref_frame_id[0] == 0 && entry.ref_frame_id[1] == 0 &&
+          entry.ref_frame_id[2] == 0);
+
+    w = make_show_existing(1);
+    dev = make_device(&mem, &w, 80);
+    CHECK(vp9_indexer_add_frame(&indexer, &dev, 80, mem.len, &entry) == VP9_OK);
+    CHECK(entry.frame_id == 2 && entry.show_existing_frame_id == 1);
+    CHECK(entry.flags == (VP9_INDEX_SHOW | VP9_INDEX_SHOW_EXISTING));
+    CHECK(indexer.next_frame_id == 3);
     return 0;
 }

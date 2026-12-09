@@ -206,6 +206,7 @@ static int parse_header(
             return VP9_UNSUPPORTED;
         if (!refs->valid[h->frame_to_show_map_idx])
             return VP9_CORRUPT;
+        h->show_existing_frame_id = refs->frame_id[h->frame_to_show_map_idx];
         h->w = refs->w[h->frame_to_show_map_idx];
         h->h = refs->h[h->frame_to_show_map_idx];
         h->render_w = h->w;
@@ -264,6 +265,7 @@ static int parse_header(
                     return VP9_UNSUPPORTED;
                 if (!refs->valid[h->ref_frame_idx[i]])
                     return VP9_CORRUPT;
+                h->ref_frame_id[i] = refs->frame_id[h->ref_frame_idx[i]];
             }
             int found_ref = 0;
             for (i = 0; i < 3; i++)
@@ -1292,7 +1294,7 @@ int vp9_parse_frame_header(
 {
     return parse_header(d, off, len, refs, h);
 }
-void vp9_ref_state_update(vp9_ref_state *refs, const vp9_header *h)
+void vp9_ref_state_update(vp9_ref_state *refs, const vp9_header *h, uint32_t frame_id)
 {
     if (!refs || !h || h->show_existing)
         return;
@@ -1303,8 +1305,58 @@ void vp9_ref_state_update(vp9_ref_state *refs, const vp9_header *h)
             refs->valid[slot] = 1;
             refs->w[slot] = h->w;
             refs->h[slot] = h->h;
+            refs->frame_id[slot] = frame_id;
         }
     }
+}
+void vp9_indexer_init(vp9_indexer *indexer)
+{
+    if (indexer)
+        *indexer = (vp9_indexer){0};
+}
+int vp9_indexer_add_frame(
+    vp9_indexer *indexer, vp9_dev *d, uint32_t off, uint32_t len, vp9_index_entry *entry)
+{
+    if (!indexer || !d || !d->read || !entry || indexer->next_frame_id == UINT32_MAX)
+        return VP9_CORRUPT;
+
+    vp9_header h;
+    int e = vp9_parse_frame_header(d, off, len, &indexer->refs, &h);
+    if (e)
+        return e;
+
+    vp9_index_entry record = {0};
+    record.frame_id = indexer->next_frame_id;
+    record.frame_offset = off;
+    record.frame_size = len;
+    record.w = h.w;
+    record.h = h.h;
+    record.render_w = h.render_w;
+    record.render_h = h.render_h;
+    for (int i = 0; i < 3; i++)
+    {
+        record.ref_frame_id[i] = h.ref_frame_id[i];
+        record.ref_frame_idx[i] = h.ref_frame_idx[i];
+        record.ref_frame_sign_bias[i] = h.ref_frame_sign_bias[i];
+    }
+    record.show_existing_frame_id = h.show_existing_frame_id;
+    record.hdr_bytes = h.hdr_bytes;
+    record.comp_size = h.comp_size;
+    record.refresh_frame_flags = h.refresh_frame_flags;
+    record.show_existing_slot = h.frame_to_show_map_idx;
+    if (h.key)
+        record.flags |= VP9_INDEX_KEY;
+    if (h.intra_only)
+        record.flags |= VP9_INDEX_INTRA_ONLY;
+    if (h.show)
+        record.flags |= VP9_INDEX_SHOW;
+    if (h.show_existing)
+        record.flags |= VP9_INDEX_SHOW_EXISTING;
+
+    vp9_ref_state_update(&indexer->refs, &h, indexer->next_frame_id);
+    indexer->next_frame_id++;
+    *entry = record;
+    return VP9_OK;
 }
 int vp9_parse_intra_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s)
 {

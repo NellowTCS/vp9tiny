@@ -6,6 +6,13 @@ extern "C"
 {
 #endif
 #define VP9_REF_SLOTS 8
+    enum
+    {
+        VP9_INDEX_KEY = 1u << 0,
+        VP9_INDEX_INTRA_ONLY = 1u << 1,
+        VP9_INDEX_SHOW = 1u << 2,
+        VP9_INDEX_SHOW_EXISTING = 1u << 3
+    };
     typedef struct vp9_dev
     {
         void *ctx;
@@ -25,8 +32,10 @@ extern "C"
         int key, intra_only, show, err_res, profile;
         int show_existing;
         uint8_t frame_to_show_map_idx;
+        uint32_t show_existing_frame_id;
         uint8_t refresh_frame_flags;
         uint8_t ref_frame_idx[3], ref_frame_sign_bias[3];
+        uint32_t ref_frame_id[3];
         int allow_high_precision_mv, interpolation_filter;
         uint32_t w, h, mi_cols, mi_rows;
         uint32_t render_w, render_h;
@@ -47,7 +56,22 @@ extern "C"
     {
         uint8_t valid[VP9_REF_SLOTS];
         uint32_t w[VP9_REF_SLOTS], h[VP9_REF_SLOTS];
+        uint32_t frame_id[VP9_REF_SLOTS];
     } vp9_ref_state;
+    typedef struct
+    {
+        vp9_ref_state refs;
+        uint32_t next_frame_id;
+    } vp9_indexer;
+    typedef struct
+    {
+        uint32_t frame_id, frame_offset, frame_size;
+        uint32_t w, h, render_w, render_h;
+        uint32_t ref_frame_id[3], show_existing_frame_id;
+        uint32_t hdr_bytes, comp_size;
+        uint8_t flags, refresh_frame_flags, show_existing_slot;
+        uint8_t ref_frame_idx[3], ref_frame_sign_bias[3];
+    } vp9_index_entry;
     /* optional reconstruction (needs frame buffers; enable with -DVP9_RECON) */
     typedef struct
     {
@@ -68,8 +92,14 @@ extern "C"
     /* Parse profile-0 frame headers in decode order; refs is updated separately. */
     int vp9_parse_frame_header(
         vp9_dev *d, uint32_t off, uint32_t len, const vp9_ref_state *refs, vp9_header *h);
-    /* Apply a successfully parsed frame's refresh flags to reference-slot dimensions. */
-    void vp9_ref_state_update(vp9_ref_state *refs, const vp9_header *h);
+    /* Associate refreshed slots with the source frame's caller-defined ID. */
+    void vp9_ref_state_update(vp9_ref_state *refs, const vp9_header *h, uint32_t frame_id);
+    void vp9_indexer_init(vp9_indexer *indexer);
+    int vp9_indexer_add_frame(vp9_indexer *indexer,
+                              vp9_dev *d,
+                              uint32_t off,
+                              uint32_t len,
+                              vp9_index_entry *entry);
     int vp9_parse_intra_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s);
     typedef void (*vp9_sink)(
         void *u, int plane, int x, int y, int w, int h, const uint8_t *src, int stride);
