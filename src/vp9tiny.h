@@ -25,7 +25,8 @@ extern "C"
         VP9_BAD_SYNC,
         VP9_UNSUPPORTED,
         VP9_TOO_WIDE,
-        VP9_CORRUPT
+        VP9_CORRUPT,
+        VP9_IO_ERROR
     };
     typedef struct
     {
@@ -70,8 +71,15 @@ extern "C"
         uint32_t ref_frame_id[3], show_existing_frame_id;
         uint32_t hdr_bytes, comp_size;
         uint8_t flags, refresh_frame_flags, show_existing_slot;
+        uint8_t tile_cols_log2, tile_rows_log2;
         uint8_t ref_frame_idx[3], ref_frame_sign_bias[3];
     } vp9_index_entry;
+    typedef struct
+    {
+        uint32_t frame_id, tile_index, offset, size;
+        uint8_t col, row;
+    } vp9_tile_index_entry;
+    typedef int (*vp9_tile_index_sink)(void *ctx, const vp9_tile_index_entry *tile);
     /* optional reconstruction (needs frame buffers; enable with -DVP9_RECON) */
     typedef struct
     {
@@ -100,6 +108,9 @@ extern "C"
                               uint32_t off,
                               uint32_t len,
                               vp9_index_entry *entry);
+    /* Streams tile boundaries in raster order; nonzero sink results return VP9_IO_ERROR. */
+    int vp9_index_frame_tiles(
+        vp9_dev *d, const vp9_index_entry *frame, vp9_tile_index_sink sink, void *ctx);
     int vp9_parse_intra_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s);
     typedef void (*vp9_sink)(
         void *u, int plane, int x, int y, int w, int h, const uint8_t *src, int stride);

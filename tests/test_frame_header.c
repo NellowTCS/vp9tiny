@@ -23,6 +23,13 @@ typedef struct
     uint32_t base;
 } Memory;
 
+typedef struct
+{
+    vp9_tile_index_entry tiles[4];
+    uint32_t count;
+    int fail;
+} TileCollector;
+
 static void put_bits(BitWriter *w, uint32_t value, int n)
 {
     for (int i = n - 1; i >= 0; i--)
@@ -139,6 +146,15 @@ static vp9_dev make_device(Memory *mem, const BitWriter *w, uint32_t base)
     return dev;
 }
 
+static int collect_tile(void *ctx, const vp9_tile_index_entry *tile)
+{
+    TileCollector *collector = ctx;
+    if (collector->fail || collector->count == 4)
+        return 1;
+    collector->tiles[collector->count++] = *tile;
+    return 0;
+}
+
 int main(void)
 {
     vp9_ref_state refs = {0};
@@ -218,5 +234,33 @@ int main(void)
     CHECK(entry.frame_id == 2 && entry.show_existing_frame_id == 1);
     CHECK(entry.flags == (VP9_INDEX_SHOW | VP9_INDEX_SHOW_EXISTING));
     CHECK(indexer.next_frame_id == 3);
+
+    uint8_t tile_bytes[13] = {0};
+    tile_bytes[3] = 2; /* first tile has three bytes */
+    Memory tile_memory = {tile_bytes, sizeof(tile_bytes), 100};
+    vp9_dev tile_dev = {&tile_memory, read_memory};
+    vp9_index_entry tile_frame = {0};
+    tile_frame.frame_id = 9;
+    tile_frame.frame_offset = 100;
+    tile_frame.frame_size = sizeof(tile_bytes);
+    tile_frame.hdr_bytes = 2;
+    tile_frame.comp_size = 1;
+    tile_frame.tile_cols_log2 = 1;
+    TileCollector collector = {0};
+    CHECK(vp9_index_frame_tiles(&tile_dev, &tile_frame, collect_tile, &collector) == VP9_OK);
+    CHECK(collector.count == 2);
+    CHECK(collector.tiles[0].frame_id == 9 && collector.tiles[0].tile_index == 0);
+    CHECK(collector.tiles[0].col == 0 && collector.tiles[0].row == 0);
+    CHECK(collector.tiles[0].offset == 107 && collector.tiles[0].size == 3);
+    CHECK(collector.tiles[1].col == 1 && collector.tiles[1].row == 0);
+    CHECK(collector.tiles[1].offset == 110 && collector.tiles[1].size == 3);
+
+    tile_bytes[3] = 20;
+    collector.count = 0;
+    CHECK(vp9_index_frame_tiles(&tile_dev, &tile_frame, collect_tile, &collector) == VP9_CORRUPT);
+    CHECK(collector.count == 0);
+    tile_bytes[3] = 2;
+    collector.fail = 1;
+    CHECK(vp9_index_frame_tiles(&tile_dev, &tile_frame, collect_tile, &collector) == VP9_IO_ERROR);
     return 0;
 }
