@@ -14,7 +14,7 @@
 
 typedef struct
 {
-    uint8_t bytes[64];
+    uint8_t bytes[1024];
     uint32_t bit;
 } BitWriter;
 
@@ -42,6 +42,7 @@ typedef struct
 typedef struct
 {
     uint32_t count;
+    uint32_t expected_frame_id, expected_mi_cols;
     SavedRowCheckpoint rows[16];
     int fail;
 } RowCollector;
@@ -102,6 +103,53 @@ static BitWriter make_keyframe(uint32_t width, uint32_t height)
     put_bits(&w, height - 1, 16);
     put_bits(&w, 0, 1); /* render size matches frame size */
     put_common_header(&w);
+    return w;
+}
+
+static BitWriter make_two_tile_keyframe(int vertical)
+{
+    BitWriter w = {0};
+    put_bits(&w, 2, 2); /* frame marker */
+    put_bits(&w, 0, 2); /* profile 0 */
+    put_bits(&w, 0, 1); /* show_existing_frame */
+    put_bits(&w, 0, 1); /* key frame */
+    put_bits(&w, 1, 1); /* show frame */
+    put_bits(&w, 1, 1); /* error resilient */
+    put_bits(&w, 0x498342, 24);
+    put_bits(&w, 1, 3); /* color space */
+    put_bits(&w, 0, 1); /* color range */
+    put_bits(&w, vertical ? 63 : 1023, 16);  /* width */
+    put_bits(&w, vertical ? 255 : 63, 16);   /* height */
+    put_bits(&w, 0, 1);    /* render size matches frame size */
+    put_bits(&w, 0, 2);    /* frame context index */
+    put_bits(&w, 10, 6);   /* loop filter level */
+    put_bits(&w, 0, 3);    /* loop filter sharpness */
+    put_bits(&w, 0, 1);    /* loop filter deltas disabled */
+    put_bits(&w, 20, 8);   /* base quantizer */
+    put_bits(&w, 0, 3);    /* quantizer deltas */
+    put_bits(&w, 0, 1);    /* segmentation disabled */
+    if (!vertical)
+    {
+        put_bits(&w, 1, 1); /* one extra tile column bit */
+        put_bits(&w, 0, 1); /* terminate tile-column syntax */
+    }
+    if (vertical)
+    {
+        put_bits(&w, 1, 1); /* one extra tile row bit */
+        put_bits(&w, 0, 1); /* terminate tile-row syntax */
+    }
+    else
+        put_bits(&w, 0, 1); /* tile rows */
+    put_bits(&w, 4, 16);   /* compressed header size */
+    while (w.bit & 7)
+        put_bits(&w, 0, 1);
+    put_bits(&w, 0, 32); /* compressed header */
+    put_bits(&w, 255, 8); /* first tile size minus one (little-endian) */
+    put_bits(&w, 0, 24);
+    for (int i = 0; i < 256; i++)
+        put_bits(&w, 0, 8);
+    for (int i = 0; i < 256; i++)
+        put_bits(&w, 0, 8);
     return w;
 }
 
@@ -174,14 +222,16 @@ static int collect_tile(void *ctx, const vp9_tile_index_entry *tile)
 static int collect_row(void *ctx, const vp9_row_checkpoint *checkpoint)
 {
     RowCollector *collector = ctx;
-    if (collector->fail || collector->count == 16 || checkpoint->frame_id != 77 ||
-        checkpoint->mi_cols != 16 ||
+    if (collector->fail || collector->count == 16 ||
+        checkpoint->frame_id != collector->expected_frame_id ||
+        checkpoint->mi_cols != collector->expected_mi_cols ||
         checkpoint->bool_range < 128 || checkpoint->bool_bits > 8 ||
         checkpoint->bool_wpos > checkpoint->bool_wlen || !checkpoint->above_partition ||
         !checkpoint->above_skip || !checkpoint->above_tx || !checkpoint->above_mode ||
         !checkpoint->above_nz[0] || !checkpoint->above_nz[1] || !checkpoint->above_nz[2] ||
-        checkpoint->above_partition_size != 24 || checkpoint->above_mode_size != 48 ||
-        checkpoint->above_nz_size != 48 ||
+        checkpoint->above_partition_size != collector->expected_mi_cols + 8 ||
+        checkpoint->above_mode_size != 2 * collector->expected_mi_cols + 16 ||
+        checkpoint->above_nz_size != 2 * collector->expected_mi_cols + 16 ||
         checkpoint->bool_end != checkpoint->tile_offset + checkpoint->tile_size)
         return 1;
     SavedRowCheckpoint *saved = &collector->rows[collector->count];
@@ -244,6 +294,8 @@ static int test_row_checkpoints(const char *path)
     vp9_header h;
     vp9_stats stats;
     RowCollector collector = {0};
+    collector.expected_frame_id = 77;
+    collector.expected_mi_cols = 16;
     int e = vp9_index_intra_rows(
         &dev, 44, frame_size, 77, &h, &stats, collect_row, &collector);
     int expected_rows = (int)((h.mi_rows + 7) >> 3);
@@ -276,6 +328,59 @@ static int test_row_checkpoints(const char *path)
     }
     free(data);
     return ok ? 0 : 1;
+}
+
+static int test_tiled_row_checkpoints(void)
+{
+    for (int vertical = 0; vertical < 2; vertical++)
+    {
+        Memory mem;
+        BitWriter w = make_two_tile_keyframe(vertical);
+        vp9_dev dev = make_device(&mem, &w, 0);
+        vp9_header h;
+        vp9_stats stats;
+        RowCollector collector = {0};
+        collector.expected_frame_id = (uint32_t)(88 + vertical);
+        collector.expected_mi_cols = vertical ? 8 : 64;
+        int e = vp9_index_intra_rows(
+            &dev, 0, mem.len, collector.expected_frame_id, &h, &stats, collect_row, &collector);
+        uint32_t expected_count = vertical ? 4 : 2;
+        int ok = e == VP9_OK && h.key && h.w == (vertical ? 64u : 1024u) &&
+                 h.h == (vertical ? 256u : 64u) && h.log2_tc == (vertical ? 0 : 1) &&
+                 h.log2_tr == (vertical ? 1 : 0) && collector.count == expected_count &&
+                 collector.rows[0].checkpoint.tile_index == 0 &&
+                 collector.rows[expected_count - 1].checkpoint.tile_index == 1 &&
+                 collector.rows[expected_count - 1].checkpoint.tile_mi_row_start ==
+                     (vertical ? 16u : 0u) &&
+                 collector.rows[expected_count - 1].checkpoint.tile_mi_col_start ==
+                     (vertical ? 0u : 64u) &&
+                 stats.tile_bytes == 512 && stats.over == 0;
+        for (uint32_t i = 0; ok && i < collector.count; i++)
+        {
+            vp9_stats resumed;
+            const vp9_row_checkpoint *checkpoint = &collector.rows[i].checkpoint;
+            e = vp9_parse_intra_resume(&dev, &h, checkpoint, &resumed);
+            ok = e == VP9_OK;
+            if (ok && i == collector.count - 1)
+                ok = resumed.blocks == stats.blocks && resumed.eob_sum == stats.eob_sum &&
+                     resumed.nz_blocks == stats.nz_blocks &&
+                     resumed.tile_bytes == stats.tile_bytes && resumed.consumed == stats.consumed &&
+                     resumed.over == stats.over && resumed.tx_mode == stats.tx_mode;
+        }
+        if (ok)
+        {
+            vp9_row_checkpoint invalid = collector.rows[expected_count - 1].checkpoint;
+            if (vertical)
+                invalid.tile_row = 0;
+            else
+                invalid.tile_col = 0;
+            vp9_stats resumed;
+            ok = vp9_parse_intra_resume(&dev, &h, &invalid, &resumed) == VP9_CORRUPT;
+        }
+        if (!ok)
+            return 1;
+    }
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -385,6 +490,7 @@ int main(int argc, char **argv)
     tile_bytes[3] = 2;
     collector.fail = 1;
     CHECK(vp9_index_frame_tiles(&tile_dev, &tile_frame, collect_tile, &collector) == VP9_IO_ERROR);
+    CHECK(test_tiled_row_checkpoints() == 0);
     if (argc > 1)
         return test_row_checkpoints(argv[1]);
     return 0;

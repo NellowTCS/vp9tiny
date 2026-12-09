@@ -82,10 +82,13 @@ extern "C"
     typedef int (*vp9_tile_index_sink)(void *ctx, const vp9_tile_index_entry *tile);
     typedef struct
     {
-        uint32_t frame_id, sb_row, mi_cols;
-        uint32_t tile_offset, tile_size;
+        uint32_t frame_id, tile_index, sb_row, mi_cols, mi_rows;
+        uint32_t tile_mi_col_start, tile_mi_row_start;
+        uint8_t tile_col, tile_row;
+        uint32_t tile_offset, tile_size, tile_bytes;
         uint32_t compressed_header_offset, compressed_header_size;
         uint32_t blocks, eob_sum, nz_blocks;
+        uint32_t consumed_before, over_before;
         uint32_t bool_value, bool_range, bool_pos, bool_end, bool_over;
         uint8_t bool_cur, bool_bits, bool_wpos, bool_wlen, bool_window[16];
         int tx_mode;
@@ -126,7 +129,7 @@ extern "C"
     /* Streams tile boundaries in raster order; nonzero sink results return VP9_IO_ERROR. */
     int vp9_index_frame_tiles(
         vp9_dev *d, const vp9_index_entry *frame, vp9_tile_index_sink sink, void *ctx);
-    /* Emits keyframe row checkpoints; context pointers are valid only during the callback. */
+    /* Emits keyframe tile-row checkpoints; context pointers are valid only during the callback. */
     int vp9_index_intra_rows(vp9_dev *d,
                              uint32_t off,
                              uint32_t len,
