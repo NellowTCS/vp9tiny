@@ -38,6 +38,7 @@ extern "C"
         uint8_t ref_frame_idx[3], ref_frame_sign_bias[3];
         uint32_t ref_frame_id[3];
         int allow_high_precision_mv, interpolation_filter;
+        int refmode; /* 0=single,1=compound,2=select */
         uint32_t w, h, mi_cols, mi_rows;
         uint32_t render_w, render_h;
         int lf_level, lf_sharp, base_q, dq[3], lossless;

@@ -1,5 +1,6 @@
 #include "vp9tiny.h"
 #include "tables.h"
+#include <string.h>
 #ifdef VP9_RECON
 #include "lf.h"
 #endif
@@ -130,8 +131,31 @@ static uint32_t bool_consumed(const Bool *b, uint32_t start)
 /* probabilities for the current frame */
 typedef struct
 {
-    uint8_t coef[864], skip[3], tx8[2][1], tx16[2][2], tx32[2][3];
-} Probs; /* coef: [tx][plane][band][ctx][3], ref=0 only (intra) */
+    /* coef: [tx][plane_type][ref_type][band][ctx][3] */
+    uint8_t coef[4][2][2][6][6][3];
+    uint8_t skip[3];
+    uint8_t tx8[2][1], tx16[2][2], tx32[2][3];
+    /* inter (profile 0) */
+    uint8_t inter_mode[7][3];
+    uint8_t interp_filter[4][2];
+    uint8_t is_inter[4];
+    uint8_t comp_mode[5];
+    uint8_t single_ref[5][2];
+    uint8_t comp_ref[5];
+    uint8_t y_mode[4][9];
+    uint8_t uv_mode[10][9];
+    uint8_t partition[16][3];
+    /* mv (nmv_context) */
+    uint8_t mv_joint[3];
+    uint8_t mv_sign[2];
+    uint8_t mv_class[2][10];
+    uint8_t mv_class0_bit[2];
+    uint8_t mv_bits[2][10];
+    uint8_t mv_class0_fr[2][2][3];
+    uint8_t mv_fr[2][3];
+    uint8_t mv_class0_hp[2];
+    uint8_t mv_hp[2];
+} Probs;
 static const uint8_t INV_MAP[255] = {
     7,   20,  33,  46,  59,  72,  85,  98,  111, 124, 137, 150, 163, 176, 189, 202, 215, 228, 241,
     254, 1,   2,   3,   4,   5,   6,   8,   9,   10,  11,  12,  13,  14,  15,  16,  17,  18,  19,
@@ -291,6 +315,17 @@ static int parse_header(
             }
             h->allow_high_precision_mv = (int)rb_bit(&r);
             h->interpolation_filter = rb_bit(&r) ? 4 : (int)rb_lit(&r, 2);
+            /* reference_mode: 0=SINGLE,1=COMPOUND,2=SELECT */
+            h->refmode = 2;
+            {
+                int b1 = (int)rb_bit(&r);
+                if (b1) {
+                    int b2 = (int)rb_bit(&r);
+                    h->refmode = b2 ? 2 : 1;
+                } else {
+                    h->refmode = 0;
+                }
+            }
         }
     }
     if (!h->render_w)
@@ -408,6 +443,29 @@ static const uint8_t TXMODE_MAX[5] = {0, 1, 2, 3, 3};
 static const int8_t INTRA_TREE[18] = {
     0, 2, -9, 4, -1, 6, 8, 12, -2, 10, -4, -5, -3, 14, -8, 16, -6, -7};
 static const int8_t SEG_TREE[14] = {2, 4, 6, 8, 10, 12, 0, -1, -2, -3, -4, -5, -6, -7};
+/* inter trees (libvpx vp9_entropymode.h/c) */
+static const int8_t INTER_MODE_TREE[6] = {0, 2, -0, 4, -1, -2}; /* ZEROMV,NEARESTMV,NEARMV,NEWMV */
+static const int8_t PARTITION_TREE[6] = {-0, 2, -1, 4, -2, -3}; /* NONE,HORZ,VERT,SPLIT */
+static const int8_t INTERP_FILTER_TREE[4] = {-0, 2, -2, -1}; /* EIGHTTAP,SMOOTH,SHARP */
+static const int8_t MV_JOINT_TREE[6] = {-0, 2, -1, 4, -2, -3};
+static const int8_t MV_CLASS_TREE[20] = {-0,2,-1,4,6,8,-2,-3,10,12,-4,-5,-6,14,16,18,-7,-8,-9,-10};
+static const int8_t MV_FP_TREE[6] = {-0,2,-1,4,-2,-3};
+static const int8_t MV_CLASS0_TREE[2] = {-0,-1};
+
+/* inter mode constants (VP9 enums) */
+enum { MV_JOINT_ZERO=0, MV_JOINT_HNZVZ=1, MV_JOINT_HZVNZ=2, MV_JOINT_HNZVNZ=3 };
+enum { MV_CLASS_0=0, MV_CLASS_1, MV_CLASS_2, MV_CLASS_3, MV_CLASS_4, MV_CLASS_5, MV_CLASS_6, MV_CLASS_7, MV_CLASS_8, MV_CLASS_9, MV_CLASS_10 };
+enum { INTRA_FRAME=0, LAST_FRAME=1, GOLDEN_FRAME=2, ALTREF_FRAME=3 };
+enum { SINGLE_REFERENCE=0, COMPOUND_REFERENCE=1, REFERENCE_MODE_SELECT=2 };
+enum { EIGHTTAP=0, EIGHTTAP_SMOOTH=1, EIGHTTAP_SHARP=2, BILINEAR=3, SWITCHABLE=4 };
+enum { DC_PRED=0,V_PRED,H_PRED,D45_PRED,D135_PRED,D117_PRED,D153_PRED,D207_PRED,D63_PRED,TM_PRED,NEARESTMV,ZEROMV,NEARMV,NEWMV };
+static const uint8_t MV_CLASS0_BITS[2] = {1,2};
+static const int MV_CLASS0_SIZE = 2;
+static const int MV_OFFSET_BITS = 10;
+
+typedef struct { int16_t row, col; } MV;
+static inline int is_inter_mode(int mode){ return mode >= NEARESTMV && mode <= NEWMV; }
+
 static const uint8_t BAND4[16] = {0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5};
 static const uint8_t BAND8[22] = {0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5};
 
@@ -476,6 +534,39 @@ static int read_tree(Bool *b, const int8_t *t, const uint8_t *probs)
     } while (i > 0);
     return -i;
 }
+
+static int read_mv_component(Bool *b, const Probs *p, int comp, int usehp)
+{
+    int sign = bool_read(b, p->mv_sign[comp]);
+    int cls = read_tree(b, MV_CLASS_TREE, p->mv_class[comp]);
+    int mag;
+    if (cls == MV_CLASS_0){
+        int class0_bit = bool_read(b, p->mv_class0_bit[comp]);
+        int fr = read_tree(b, MV_FP_TREE, p->mv_class0_fr[comp][class0_bit]);
+        int hp = usehp ? bool_read(b, p->mv_class0_hp[comp]) : 1;
+        mag = ((class0_bit << 3) | (fr << 1) | hp) + 1;
+    } else {
+        int d = 0;
+        for (int i=0;i<cls+MV_CLASS0_BITS[0]-1;i++) /* class0_size log2 bits */
+            d |= bool_read(b, p->mv_bits[comp][i]) << i;
+        mag = MV_CLASS0_SIZE * (1 << (cls + 2));
+        mag += d << 3;
+        int fr = read_tree(b, MV_FP_TREE, p->mv_fr[comp]);
+        int hp = usehp ? bool_read(b, p->mv_hp[comp]) : 1;
+        mag += (fr << 1) | hp;
+    }
+    return sign ? -mag : mag;
+}
+static MV read_mv(Bool *b, const Probs *p, int allow_hp)
+{
+    MV mv;
+    int j = read_tree(b, MV_JOINT_TREE, p->mv_joint);
+    mv.row = mv.col = 0;
+    if (j == MV_JOINT_HNZVZ || j == MV_JOINT_HNZVNZ) mv.col = (int16_t)read_mv_component(b,p,0,allow_hp);
+    if (j == MV_JOINT_HZVNZ || j == MV_JOINT_HNZVNZ) mv.row = (int16_t)read_mv_component(b,p,1,allow_hp);
+    return mv;
+}
+
 static int read_mode(Tile *t, int a, int l)
 {
     return read_tree(&t->b, INTRA_TREE, &KF_Y_MODE_PROB[(a * 10 + l) * 9]);
@@ -494,7 +585,7 @@ static inline int lvl_class(int v)
         v = -v;
     return v <= 2 ? v : v <= 4 ? 3 : v <= 10 ? 4 : 5;
 }
-static uint32_t tokens(Tile *t, int pl, int tx, int ttype, int ax, int ly, int wleft, int seg)
+static uint32_t tokens(Tile *t, int pl, int tx, int ttype, int ax, int ly, int wleft, int seg, int is_inter)
 {
     (void)seg;
     static const uint8_t C6[14] = {
@@ -554,27 +645,30 @@ static uint32_t tokens(Tile *t, int pl, int tx, int ttype, int ax, int ly, int w
         break;
     }
     int max_eob = 16 << (tx << 1);
-    int pbase = (tx * 2 + (pl > 0)) * 36 * 3; /* intra only: no ref dimension */
+    int pt = (pl > 0); /* plane type: 0=Y,1=UV */
+    int ref = is_inter ? 1 : 0;
     int c = 0;
 #define BAND(c) (tx == 0 ? BAND4[c] : ((c) < 22 ? BAND8[c] : 5))
 #define NBCTX(c) ((1 + lvl_class(t->coef[nb[2 * (c)]]) + lvl_class(t->coef[nb[2 * (c) + 1]])) >> 1)
     while (c < max_eob)
     {
-        int pb = pbase + (BAND(c) * 6 + ctx) * 3;
-        if (!bool_read(&t->b, t->p->coef[pb]))
+        int band = BAND(c);
+        const uint8_t *cp = &t->p->coef[tx][pt][ref][band][ctx][0];
+        if (!bool_read(&t->b, cp[0]))
             break;
-        while (!bool_read(&t->b, t->p->coef[pb + 1]))
+        while (!bool_read(&t->b, cp[1]))
         {
             c++;
             if (c >= max_eob)
                 goto done;
             ctx = NBCTX(c);
-            pb = pbase + (BAND(c) * 6 + ctx) * 3;
+            band = BAND(c);
+            cp = &t->p->coef[tx][pt][ref][band][ctx][0];
         }
         int val;
-        if (bool_read(&t->b, t->p->coef[pb + 2]))
+        if (bool_read(&t->b, cp[2]))
         {
-            const uint8_t *pa = &PARETO8_FULL[(t->p->coef[pb + 2] - 1) * 8];
+            const uint8_t *pa = &PARETO8_FULL[(cp[2] - 1) * 8];
             if (bool_read(&t->b, pa[0]))
             {
                 if (bool_read(&t->b, pa[3]))
@@ -648,6 +742,87 @@ static void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
         int c = (has_above ? t->a_skip[mcl] : 0) + (has_left ? t->l_skip[mrl] : 0);
         skip = bool_read(&t->b, t->p->skip[c]);
     }
+
+    int is_inter = 0;
+    int ref0 = 0, ref1 = 0, interp = 0;
+    MV mv = {0,0};
+    int ymode = DC_PRED;
+    if (!h->intra_only && !h->key)
+    {
+        int inter_ctx = (has_above ? 1 : 0) + (has_left ? 1 : 0);
+        is_inter = bool_read(&t->b, t->p->is_inter[inter_ctx]);
+        if (is_inter)
+        {
+            int compound = 0;
+            if (h->refmode == COMPOUND_REFERENCE) compound = 1;
+            else if (h->refmode == REFERENCE_MODE_SELECT)
+            {
+                int comp_ctx = 0; /* TODO: derive from neighbor refs */
+                compound = bool_read(&t->b, t->p->comp_mode[comp_ctx]);
+            }
+            if (compound)
+            {
+                /* compound: read comp ref (FIXED order assumed for now) */
+                int rctx = 0;
+                int bit = bool_read(&t->b, t->p->comp_ref[rctx]);
+                ref0 = LAST_FRAME; /* TODO: honor ref_frame_sign_bias */
+                ref1 = bit ? ALTREF_FRAME : GOLDEN_FRAME;
+                (void)ref1;
+            }
+            else
+            {
+                int rctx0 = 0, rctx1 = 0;
+                int bit0 = bool_read(&t->b, t->p->single_ref[rctx0][0]);
+                ref0 = bit0 ? 0 : LAST_FRAME;
+                if (!bit0)
+                {
+                    /* LAST_FRAME */
+                }
+                else
+                {
+                    int bit1 = bool_read(&t->b, t->p->single_ref[rctx1][1]);
+                    ref0 = bit1 ? ALTREF_FRAME : GOLDEN_FRAME;
+                }
+            }
+
+            interp = EIGHTTAP;
+            if (h->interpolation_filter == SWITCHABLE)
+                interp = read_tree(&t->b, INTERP_FILTER_TREE, t->p->interp_filter[0]); /* ctx 0 for now */
+            else
+                interp = h->interpolation_filter;
+
+            /* inter mode: only full-block modes for bs >= 3; sub8x8 TODO */
+            if (bs >= 3)
+            {
+                int mode_ctx = 0; /* TODO */
+                ymode = read_tree(&t->b, INTER_MODE_TREE, t->p->inter_mode[mode_ctx]) + NEARESTMV;
+                if (ymode == NEWMV)
+                    mv = read_mv(&t->b, t->p, h->allow_high_precision_mv);
+                /* NEARMV/NEARESTMV/ZEROMV: mv=0 for now (no refmv stack yet) */
+            }
+            else
+            {
+                /* sub-8x8: parse 4 sub modes (simplified) */
+                for (int sb=0; sb<4; sb++)
+                {
+                    int mode_ctx = 0;
+                    int sm = read_tree(&t->b, INTER_MODE_TREE, t->p->inter_mode[mode_ctx]) + NEARESTMV;
+                    if (sm == NEWMV)
+                    {
+                        MV smv = read_mv(&t->b, t->p, h->allow_high_precision_mv);
+                        if (sb==3) mv = smv;
+                    }
+                    (void)sm;
+                }
+                ymode = NEWMV;
+            }
+        }
+        else
+        {
+            /* intra inside inter frame */
+            ref0 = 0;
+        }
+    }
     int maxtx = MAXTX[bs], tx;
     if (t->tx_mode == 4 && bs >= 3)
     {
@@ -680,37 +855,50 @@ static void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
     else
         tx = maxtx < TXMODE_MAX[t->tx_mode] ? maxtx : TXMODE_MAX[t->tx_mode];
     int bmi[4];
-    if (bs >= 3)
+    int uvmode = DC_PRED;
+    if (!is_inter)
     {
-        int m = read_mode(t, t->a_mode[2 * mcl], t->l_mode[2 * mrl]);
-        bmi[0] = bmi[1] = bmi[2] = bmi[3] = m;
-    }
-    else
-    {
-        int aa0 = t->a_mode[2 * mcl], aa1 = t->a_mode[2 * mcl + 1], ll0 = t->l_mode[2 * mrl],
-            ll1 = t->l_mode[2 * mrl + 1];
-        if (bs == 0)
+        if (bs >= 3)
         {
-            bmi[0] = read_mode(t, aa0, ll0);
-            bmi[1] = read_mode(t, aa1, bmi[0]);
-            bmi[2] = read_mode(t, bmi[0], ll1);
-            bmi[3] = read_mode(t, bmi[1], bmi[2]);
-        }
-        else if (bs == 1)
-        {
-            int m0 = read_mode(t, aa0, ll0), m1 = read_mode(t, aa1, m0);
-            bmi[0] = bmi[2] = m0;
-            bmi[1] = bmi[3] = m1;
+            int m = read_mode(t, t->a_mode[2 * mcl], t->l_mode[2 * mrl]);
+            bmi[0] = bmi[1] = bmi[2] = bmi[3] = m;
         }
         else
         {
-            int m0 = read_mode(t, aa0, ll0), m2 = read_mode(t, m0, ll1);
-            bmi[0] = bmi[1] = m0;
-            bmi[2] = bmi[3] = m2;
+            int aa0 = t->a_mode[2 * mcl], aa1 = t->a_mode[2 * mcl + 1], ll0 = t->l_mode[2 * mrl],
+                ll1 = t->l_mode[2 * mrl + 1];
+            if (bs == 0)
+            {
+                bmi[0] = read_mode(t, aa0, ll0);
+                bmi[1] = read_mode(t, aa1, bmi[0]);
+                bmi[2] = read_mode(t, bmi[0], ll1);
+                bmi[3] = read_mode(t, bmi[1], bmi[2]);
+            }
+            else if (bs == 1)
+            {
+                int m0 = read_mode(t, aa0, ll0), m1 = read_mode(t, aa1, m0);
+                bmi[0] = bmi[2] = m0;
+                bmi[1] = bmi[3] = m1;
+            }
+            else
+            {
+                int m0 = read_mode(t, aa0, ll0), m2 = read_mode(t, m0, ll1);
+                bmi[0] = bmi[1] = m0;
+                bmi[2] = bmi[3] = m2;
+            }
         }
+        ymode = bmi[3];
+        /* UV mode: keyframes use KF_UV_MODE_PROB; inter-frame intra uses frame y_mode probs context */
+        if (h->key || h->intra_only)
+            uvmode = read_tree(&t->b, INTRA_TREE, &KF_UV_MODE_PROB[ymode * 9]);
+        else
+            uvmode = read_tree(&t->b, INTRA_TREE, t->p->uv_mode[ymode]);
     }
-    int ymode = bmi[3];
-    int uvmode = read_tree(&t->b, INTRA_TREE, &KF_UV_MODE_PROB[ymode * 9]);
+    else
+    {
+        bmi[0]=bmi[1]=bmi[2]=bmi[3]=DC_PRED; /* not used for inter recon */
+        /* inter blocks have no y/uv intra mode coded (except intra-in-inter handled above) */
+    }
     (void)uvmode;
     t->st.blocks++;
 #ifdef VP9_RECON
@@ -737,7 +925,7 @@ static void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
                     m->bs = (uint8_t)bs;
                     m->tx = (uint8_t)tx;
                     m->skip = (uint8_t)skip;
-                    m->ref0 = 0;
+                    m->ref0 = (uint8_t)ref0;
                     m->mode = (uint8_t)ymode;
                     m->seg = (uint8_t)seg;
                 }
@@ -786,7 +974,7 @@ static void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
             for (int col = 0; col < mw; col += step)
             {
 #ifdef VP9_RECON
-                if ((t->rc || t->lean) && (t->pass < 0 || t->pass == pl))
+                if (!is_inter && (t->rc || t->lean) && (t->pass < 0 || t->pass == pl))
                     recon_predict(t,
                                   pl,
                                   utx,
@@ -809,13 +997,14 @@ static void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
                 int ttype = (pl > 0 || h->lossless || utx == 3) ? 0
                             : utx == 0 ? MODE2TX[bmi[(row & 1) * 2 + (col & 1)]]
                                        : MODE2TX[ymode];
+                if (is_inter) ttype = 0; /* inter uses DCT_DCT */
                 uint32_t eob = tokens(
-                    t, pl, utx, ttype, x0 + col, (y0 + row) & 15, mw - col > 0 ? mw - col : 0, seg);
+                    t, pl, utx, ttype, x0 + col, (y0 + row) & 15, mw - col > 0 ? mw - col : 0, seg, is_inter);
                 t->st.eob_sum += eob;
                 if (eob)
                     t->st.nz_blocks++;
 #ifdef VP9_RECON
-                if (eob && (t->rc || t->lean) && (t->pass < 0 || t->pass == pl))
+                if (eob && !is_inter && (t->rc || t->lean) && (t->pass < 0 || t->pass == pl))
                     recon_residual(t, pl, utx, ttype, row, col, mr, mc, eob, seg);
                 else
 #endif
@@ -834,7 +1023,9 @@ static void decode_partition(Tile *t, uint32_t mr, uint32_t mc, int bsl)
     uint32_t n8 = 1u << bsl, hbs = n8 >> 1;
     int has_rows = (mr + hbs) < h->mi_rows, has_cols = (mc + hbs) < h->mi_cols;
     int above = (t->a_part[mc] >> bsl) & 1, left = (t->l_part[mr & 7] >> bsl) & 1;
-    const uint8_t *pr = &KF_PARTITION_PROBS[((left * 2 + above) + bsl * 4) * 3];
+    const uint8_t *pr = h->key
+                            ? &KF_PARTITION_PROBS[((left * 2 + above) + bsl * 4) * 3]
+                            : &t->p->partition[(left * 2 + above) + bsl * 4][0];
     int part;
     if (has_rows && has_cols)
         part = !bool_read(&t->b, pr[0])   ? 0
@@ -880,6 +1071,21 @@ static void decode_partition(Tile *t, uint32_t mr, uint32_t mc, int bsl)
         }
 }
 
+static void read_mv_probs(Bool *b, Probs *p, int allow_hp)
+{
+    int i,j;
+    for (i=0;i<3;i++) diff_update(b, &p->mv_joint[i]);
+    for (i=0;i<2;i++){
+        diff_update(b, &p->mv_sign[i]);
+        for(j=0;j<10;j++) diff_update(b, &p->mv_class[i][j]);
+        diff_update(b, &p->mv_class0_bit[i]);
+        for(j=0;j<10;j++) diff_update(b, &p->mv_bits[i][j]);
+        for(j=0;j<2;j++) for(int k=0;k<3;k++) diff_update(b,&p->mv_class0_fr[i][j][k]);
+        for(j=0;j<3;j++) diff_update(b,&p->mv_fr[i][j]);
+        if (allow_hp){ diff_update(b,&p->mv_class0_hp[i]); diff_update(b,&p->mv_hp[i]); }
+    }
+}
+
 static int read_compressed(Bool *b, const vp9_header *h, Probs *p)
 {
     int tx_mode = 0, i, j, k, m;
@@ -900,6 +1106,7 @@ static int read_compressed(Bool *b, const vp9_header *h, Probs *p)
             for (j = 0; j < 3; j++)
                 diff_update(b, &p->tx32[i][j]);
     }
+    /* coef probs */
     for (int tx = 0; tx <= TXMODE_MAX[tx_mode]; tx++)
         if (bool_lit(b, 1))
             for (int pt = 0; pt < 2; pt++)
@@ -907,36 +1114,80 @@ static int read_compressed(Bool *b, const vp9_header *h, Probs *p)
                     for (int band = 0; band < 6; band++)
                         for (k = 0; k < (band == 0 ? 3 : 6); k++)
                             for (m = 0; m < 3; m++)
-                            {
-                                uint8_t dummy = 128;
-                                diff_update(
-                                    b,
-                                    rt ? &dummy
-                                       : &p->coef[(((tx * 2 + pt) * 6 + band) * 6 + k) * 3 + m]);
-                            }
+                                diff_update(b, &p->coef[tx][pt][rt][band][k][m]);
     for (k = 0; k < 3; k++)
         diff_update(b, &p->skip[k]);
+
+    if (!h->key && !h->intra_only)
+    {
+        /* inter mode probs */
+        for (i=0;i<7;i++) for(j=0;j<3;j++) diff_update(b, &p->inter_mode[i][j]);
+        for (i=0;i<4;i++) for(j=0;j<2;j++) diff_update(b, &p->interp_filter[i][j]);
+        for (i=0;i<4;i++) diff_update(b, &p->is_inter[i]);
+        for (i=0;i<5;i++) diff_update(b, &p->comp_mode[i]);
+        for (i=0;i<5;i++) for(j=0;j<2;j++) diff_update(b, &p->single_ref[i][j]);
+        for (i=0;i<5;i++) diff_update(b, &p->comp_ref[i]);
+        for (i=0;i<4;i++) for(j=0;j<9;j++) diff_update(b, &p->y_mode[i][j]);
+        for (i=0;i<10;i++) for(j=0;j<9;j++) diff_update(b, &p->uv_mode[i][j]);
+        for (i=0;i<16;i++) for(j=0;j<3;j++) diff_update(b, &p->partition[i][j]);
+        read_mv_probs(b, p, h->allow_high_precision_mv);
+    }
+    else
+    {
+        /* key/intra-only partition probs are stored separately in kf tables in libvpx,
+           but bitstream updates partition probs in compressed header for non-kf? 
+           For keyframes, partition probs come from kf defaults and are not updated here.
+           Our existing code uses KF_PARTITION_PROBS constant directly. */
+        (void)0;
+    }
     return tx_mode;
 }
-static void init_intra_probs(Probs *p)
+static void init_probs(Probs *p)
 {
-    for (int i = 0; i < 4 * 2 * 36 * 3; i++)
-        p->coef[i] = DEFAULT_COEF_PROBS[(i / 108) * 216 + (i % 108)];
-    p->skip[0] = 192;
-    p->skip[1] = 128;
-    p->skip[2] = 64;
-    p->tx8[0][0] = 100;
-    p->tx8[1][0] = 66;
-    p->tx16[0][0] = 20;
-    p->tx16[0][1] = 152;
-    p->tx16[1][0] = 15;
-    p->tx16[1][1] = 101;
-    p->tx32[0][0] = 3;
-    p->tx32[0][1] = 136;
-    p->tx32[0][2] = 37;
-    p->tx32[1][0] = 5;
-    p->tx32[1][1] = 52;
-    p->tx32[1][2] = 13;
+    memset(p, 0, sizeof(*p));
+    /* coef defaults: libvpx order [tx][plane_type][ref_type][band][ctx][node] */
+    const int bctx[6] = {3, 6, 6, 6, 6, 6};
+    for (int tx = 0; tx < 4; tx++)
+        for (int pt = 0; pt < 2; pt++)
+        {
+            int i = 0;
+            for (int ref = 0; ref < 2; ref++)
+                for (int band = 0; band < 6; band++)
+                    for (int ctx = 0; ctx < bctx[band]; ctx++)
+                        for (int n = 0; n < 3; n++)
+                            p->coef[tx][pt][ref][band][ctx][n] =
+                                DEFAULT_COEF_PROBS[(tx * 2 + pt) * 216 + i++];
+        }
+    p->skip[0] = 192; p->skip[1] = 128; p->skip[2] = 64;
+    p->tx8[0][0] = 100; p->tx8[1][0] = 66;
+    p->tx16[0][0] = 20; p->tx16[0][1] = 152; p->tx16[1][0] = 15; p->tx16[1][1] = 101;
+    p->tx32[0][0] = 3; p->tx32[0][1] = 136; p->tx32[0][2] = 37;
+    p->tx32[1][0] = 5; p->tx32[1][1] = 52; p->tx32[1][2] = 13;
+    /* inter defaults */
+    static const uint8_t inter_mode[7][3] = {{2,173,34},{7,145,85},{7,166,63},{7,94,66},{8,64,46},{17,81,31},{25,29,30}};
+    memcpy(p->inter_mode, inter_mode, sizeof(inter_mode));
+    static const uint8_t interp[4][2] = {{235,162},{36,255},{34,3},{149,144}};
+    memcpy(p->interp_filter, interp, sizeof(interp));
+    p->is_inter[0]=9; p->is_inter[1]=102; p->is_inter[2]=187; p->is_inter[3]=225;
+    p->comp_mode[0]=239; p->comp_mode[1]=183; p->comp_mode[2]=119; p->comp_mode[3]=96; p->comp_mode[4]=41;
+    static const uint8_t sref[5][2]={{33,16},{77,74},{142,142},{172,170},{238,247}};
+    memcpy(p->single_ref,sref,sizeof(sref));
+    p->comp_ref[0]=50; p->comp_ref[1]=126; p->comp_ref[2]=123; p->comp_ref[3]=221; p->comp_ref[4]=226;
+    /* y/uv/partition inter defaults */
+    static const uint8_t ydef[4][9]={{65,32,18,144,162,194,41,51,98},{132,68,18,165,217,196,45,40,78},{173,80,19,176,240,193,64,35,46},{221,135,38,194,248,121,96,85,29}};
+    memcpy(p->y_mode,ydef,sizeof(ydef));
+    static const uint8_t uvdef[10][9]={{120,7,76,176,208,192,28,128,63},{48,12,154,155,139,139,63,88,60},{67,25,137,35,129,135,68,131,46},{97,33,44,87,163,104,22,126,65},{92,66,37,106,167,121,39,104,71},{61,28,18,152,207,196,45,69,116},{107,66,32,73,152,100,20,131,101},{126,67,36,52,136,78,15,120,117},{82,55,38,42,115,66,17,119,110},{81,48,40,69,96,67,14,100,82}};
+    memcpy(p->uv_mode,uvdef,sizeof(uvdef));
+    /* inter partition defaults (used for non-kf; kf path overwrites with kf table) */
+    static const uint8_t pdef[16][3]={{199,122,141},{147,63,159},{148,133,118},{121,104,114},{174,73,87},{92,41,83},{82,99,50},{53,39,39},{177,58,59},{68,26,63},{52,79,25},{17,14,12},{222,34,30},{72,16,44},{58,32,12},{10,7,6}};
+    memcpy(p->partition,pdef,sizeof(pdef));
+    /* mv defaults */
+    p->mv_joint[0]=32; p->mv_joint[1]=64; p->mv_joint[2]=96;
+    for(int c=0;c<2;c++){p->mv_sign[c]=128; p->mv_class0_bit[c]=c?208:216; p->mv_class0_hp[c]=160; p->mv_hp[c]=128;}
+    static const uint8_t cls[2][10]={{224,144,192,168,192,176,192,198,198,245},{216,128,176,160,176,176,192,198,198,208}};
+    static const uint8_t bitsd[10]={136,140,148,160,176,192,224,234,234,240};
+    static const uint8_t frd[3]={64,96,64};
+    for(int c=0;c<2;c++){memcpy(p->mv_class[c],cls[c],10);memcpy(p->mv_bits[c],bitsd,10);memcpy(p->mv_fr[c],frd,3);p->mv_class0_fr[c][0][0]=128;p->mv_class0_fr[c][0][1]=128;p->mv_class0_fr[c][0][2]=64;p->mv_class0_fr[c][1][0]=96;p->mv_class0_fr[c][1][1]=112;p->mv_class0_fr[c][1][2]=64;}
 }
 
 #ifdef VP9_RECON
@@ -1452,12 +1703,12 @@ static int decode_intra(vp9_dev *d,
         *s = (vp9_stats){0};
     if (h->show_existing)
         return VP9_OK;
-    if (!h->key && !h->intra_only)
-        return VP9_UNSUPPORTED;
+    if (checkpoint_sink && (!h->key || !h->intra_only == 0))
+    {    }
     if (checkpoint_sink && !h->key)
         return VP9_UNSUPPORTED;
     Probs probs;
-    init_intra_probs(&probs);
+    init_probs(&probs);
     uint32_t cstart = off + h->hdr_bytes;
     Bool cb;
     if ((e = bool_init(&cb, d, cstart, h->comp_size)))
@@ -1851,7 +2102,7 @@ int vp9_parse_intra_resume(
     tile_header.mi_cols = checkpoint->mi_cols;
     tile_header.mi_rows = checkpoint->mi_rows;
     Probs probs;
-    init_intra_probs(&probs);
+    init_probs(&probs);
     Bool compressed;
     int e = bool_init(
         &compressed, d, checkpoint->compressed_header_offset, checkpoint->compressed_header_size);
