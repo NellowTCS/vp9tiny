@@ -120,6 +120,8 @@ extern "C"
         vp9_dev *d, uint32_t off, uint32_t len, const vp9_ref_state *refs, vp9_header *h);
     /* Associate refreshed slots with the source frame's caller-defined ID. */
     void vp9_ref_state_update(vp9_ref_state *refs, const vp9_header *h, uint32_t frame_id);
+    /* Parse a frame and update ref state (show_existing is handled via refs). */
+    int vp9_parse_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_ref_state *refs, vp9_header *h);
     void vp9_indexer_init(vp9_indexer *indexer);
     int vp9_indexer_add_frame(vp9_indexer *indexer,
                               vp9_dev *d,
@@ -140,6 +142,12 @@ extern "C"
                              void *ctx);
     int vp9_parse_intra_resume(
         vp9_dev *d, const vp9_header *h, const vp9_row_checkpoint *checkpoint, vp9_stats *s);
+    /* Parse a VP9 superframe index */
+    int vp9_parse_superframe(vp9_dev *d,
+                             uint32_t off,
+                             uint32_t len,
+                             uint32_t sizes[8],
+                             uint32_t *count);
     int vp9_parse_intra_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s);
     typedef void (*vp9_sink)(
         void *u, int plane, int x, int y, int w, int h, const uint8_t *src, int stride);

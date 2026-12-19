@@ -1345,6 +1345,91 @@ static int scan_intra_tile(void *opaque, const vp9_tile_index_entry *tile)
     return 0;
 }
 
+static void tile_mi_range(uint32_t idx, uint32_t n, uint32_t log2, uint32_t *start, uint32_t *end)
+{
+    uint32_t mi = ((n + 7) >> 3) << 3;
+    uint32_t base = (mi >> log2) & ~7u;
+    uint32_t s = 0;
+    for (uint32_t i = 0; i < idx; i++)
+    {
+        uint32_t size = base + ((i < (mi & ((1u << log2) - 1))) ? 8 : 0);
+        s += size;
+    }
+    uint32_t size = base + ((idx < (mi & ((1u << log2) - 1))) ? 8 : 0);
+    *start = s;
+    *end = s + size;
+    if (*end > n)
+        *end = n;
+}
+
+typedef struct
+{
+    vp9_dev *d;
+    const vp9_header *h;
+    const Probs *probs;
+    vp9_stats *stats;
+    int tx_mode;
+    int error;
+} DecodeTileCtx;
+
+static int decode_tile_normal(void *opaque, const vp9_tile_index_entry *tile)
+{
+    DecodeTileCtx *ctx = opaque;
+    if (ctx->error)
+        return 1;
+    uint32_t mi_col_start = 0, mi_col_end = 0, mi_row_start = 0, mi_row_end = 0;
+    tile_mi_range(tile->col, ctx->h->mi_cols, ctx->h->log2_tc, &mi_col_start, &mi_col_end);
+    tile_mi_range(tile->row, ctx->h->mi_rows, ctx->h->log2_tr, &mi_row_start, &mi_row_end);
+    if (mi_col_end <= mi_col_start || mi_row_end <= mi_row_start ||
+        mi_col_end - mi_col_start > MAXW_MI)
+    {
+        ctx->error = (mi_col_end - mi_col_start > MAXW_MI) ? VP9_TOO_WIDE : VP9_CORRUPT;
+        return 1;
+    }
+
+    vp9_header th = *ctx->h;
+    th.mi_cols = mi_col_end - mi_col_start;
+    th.mi_rows = mi_row_end - mi_row_start;
+    Tile t = {0};
+    t.h = &th;
+    t.p = ctx->probs;
+    t.tx_mode = ctx->tx_mode;
+    uint8_t *z = (uint8_t *)&t.a_part;
+    for (uint32_t i = 0; i < sizeof(Tile) - ((uint8_t *)&t.a_part - (uint8_t *)&t); i++)
+        z[i] = 0;
+    for (int i = 0; i < 1024; i++)
+        t.coef[i] = 0;
+    int e = bool_init(&t.b, ctx->d, tile->offset, tile->size);
+    if (e)
+    {
+        ctx->error = e;
+        return 1;
+    }
+    t.st = (vp9_stats){0};
+    t.st.tile_bytes = tile->size;
+    t.st.tx_mode = ctx->tx_mode;
+
+    for (uint32_t mr = 0; mr < th.mi_rows; mr += 8)
+    {
+        for (int i = 0; i < 8; i++)
+            t.l_part[i] = t.l_skip[i] = t.l_tx[i] = 0;
+        for (int i = 0; i < 16; i++)
+            t.l_mode[i] = 0;
+        for (int p2 = 0; p2 < 3; p2++)
+            for (int i = 0; i < 16; i++)
+                t.l_nz[p2][i] = 0;
+        for (uint32_t mc = 0; mc < th.mi_cols; mc += 8)
+            decode_partition(&t, mr, mc, 3);
+    }
+    ctx->stats->blocks += t.st.blocks;
+    ctx->stats->eob_sum += t.st.eob_sum;
+    ctx->stats->nz_blocks += t.st.nz_blocks;
+    ctx->stats->tile_bytes += t.st.tile_bytes;
+    ctx->stats->consumed += bool_consumed(&t.b, tile->offset);
+    ctx->stats->over += t.b.over;
+    return 0;
+}
+
 static int decode_intra(vp9_dev *d,
                         uint32_t off,
                         uint32_t len,
@@ -1363,13 +1448,13 @@ static int decode_intra(vp9_dev *d,
     int e = parse_header(d, off, len, 0, h);
     if (e)
         return e;
-    if (h->show_existing || (!h->key && !h->intra_only))
+    if (s)
+        *s = (vp9_stats){0};
+    if (h->show_existing)
+        return VP9_OK;
+    if (!h->key && !h->intra_only)
         return VP9_UNSUPPORTED;
     if (checkpoint_sink && !h->key)
-        return VP9_UNSUPPORTED;
-    if (!checkpoint_sink && h->mi_cols > MAXW_MI)
-        return VP9_TOO_WIDE;
-    if (!checkpoint_sink && (h->log2_tc || h->log2_tr))
         return VP9_UNSUPPORTED;
     Probs probs;
     init_intra_probs(&probs);
@@ -1403,10 +1488,45 @@ static int decode_intra(vp9_dev *d,
         e = vp9_index_frame_tiles(d, &frame, scan_intra_tile, &ctx);
         if (e)
             return ctx.error ? ctx.error : e;
-        *s = ctx.stats;
+        if (s)
+            *s = ctx.stats;
         return VP9_OK;
     }
 
+    /* Tiled decode (normal parse path): iterate tiles. */
+    if (h->log2_tc || h->log2_tr)
+    {
+        if (h->mi_cols > MAXW_MI && h->log2_tc == 0)
+            return VP9_TOO_WIDE;
+        vp9_index_entry frame = {0};
+        frame.frame_id = frame_id;
+        frame.frame_offset = off;
+        frame.frame_size = len;
+        frame.hdr_bytes = h->hdr_bytes;
+        frame.comp_size = h->comp_size;
+        frame.tile_cols_log2 = (uint8_t)h->log2_tc;
+        frame.tile_rows_log2 = (uint8_t)h->log2_tr;
+        DecodeTileCtx ctx = {0};
+        ctx.d = d;
+        ctx.h = h;
+        ctx.probs = &probs;
+        ctx.stats = s;
+        ctx.tx_mode = tx_mode;
+        if (s)
+        {
+            s->tx_mode = tx_mode;
+            s->tile_bytes = 0;
+        }
+        e = vp9_index_frame_tiles(d, &frame, decode_tile_normal, &ctx);
+        if (e)
+            return ctx.error ? ctx.error : e;
+        if (s)
+            s->tx_mode = tx_mode;
+        return VP9_OK;
+    }
+
+    if (h->mi_cols > MAXW_MI)
+        return VP9_TOO_WIDE;
     Tile t;
     t.h = h;
     t.p = &probs;
@@ -1456,52 +1576,16 @@ static int decode_intra(vp9_dev *d,
             for (int p2 = 0; p2 < 3; p2++)
                 for (int i = 0; i < 16; i++)
                     t.l_nz[p2][i] = 0;
-            if (checkpoint_sink)
-            {
-                vp9_row_checkpoint checkpoint = {0};
-                checkpoint.frame_id = frame_id;
-                checkpoint.sb_row = mr >> 3;
-                checkpoint.mi_cols = h->mi_cols;
-                checkpoint.tile_offset = tstart;
-                checkpoint.tile_size = tsize;
-                checkpoint.compressed_header_offset = cstart;
-                checkpoint.compressed_header_size = h->comp_size;
-                checkpoint.blocks = t.st.blocks;
-                checkpoint.eob_sum = t.st.eob_sum;
-                checkpoint.nz_blocks = t.st.nz_blocks;
-                checkpoint.bool_value = t.b.value;
-                checkpoint.bool_range = t.b.range;
-                checkpoint.bool_pos = t.b.pos;
-                checkpoint.bool_end = t.b.end;
-                checkpoint.bool_over = t.b.over;
-                checkpoint.bool_cur = t.b.cur;
-                checkpoint.bool_bits = t.b.bits;
-                checkpoint.bool_wpos = t.b.wpos;
-                checkpoint.bool_wlen = t.b.wlen;
-                for (int i = 0; i < 16; i++)
-                    checkpoint.bool_window[i] = t.b.win[i];
-                checkpoint.tx_mode = tx_mode;
-                checkpoint.above_partition = t.a_part;
-                checkpoint.above_skip = t.a_skip;
-                checkpoint.above_tx = t.a_tx;
-                checkpoint.above_mode = t.a_mode;
-                checkpoint.above_partition_size = h->mi_cols + 8;
-                checkpoint.above_skip_size = h->mi_cols + 8;
-                checkpoint.above_tx_size = h->mi_cols + 8;
-                checkpoint.above_mode_size = 2 * h->mi_cols + 16;
-                for (int p = 0; p < 3; p++)
-                    checkpoint.above_nz[p] = t.a_nz[p];
-                checkpoint.above_nz_size = 2 * h->mi_cols + 16;
-                if (checkpoint_sink(checkpoint_ctx, &checkpoint))
-                    return VP9_IO_ERROR;
-            }
             for (uint32_t mc = 0; mc < h->mi_cols; mc += 8)
                 decode_partition(&t, mr, mc, 3);
         }
     }
-    *s = t.st;
-    s->consumed = bool_consumed(&t.b, tstart);
-    s->over = t.b.over;
+    if (s)
+    {
+        *s = t.st;
+        s->consumed = bool_consumed(&t.b, tstart);
+        s->over = t.b.over;
+    }
     return VP9_OK;
 }
 
@@ -1515,6 +1599,61 @@ int vp9_parse_frame_header(
 {
     return parse_header(d, off, len, refs, h);
 }
+
+int vp9_parse_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_ref_state *refs, vp9_header *h)
+{
+    int e = parse_header(d, off, len, refs, h);
+    if (e)
+        return e;
+    /* show_existing does not update ref slots and does not carry coded data */
+    if (!h->show_existing)
+        vp9_ref_state_update(refs, h, 0);
+    return VP9_OK;
+}
+
+int vp9_parse_superframe(vp9_dev *d, uint32_t off, uint32_t len, uint32_t sizes[8], uint32_t *count)
+{
+    if (count)
+        *count = 0;
+    if (!d || !d->read || !sizes || !count || len == 0)
+        return VP9_CORRUPT;
+    uint8_t marker = 0;
+    d->read(d->ctx, off + len - 1, &marker, 1);
+    /* Superframe marker: 110xxxxx */
+    if ((marker & 0xe0) != 0xc0)
+    {
+        sizes[0] = len;
+        *count = 1;
+        return VP9_OK;
+    }
+    uint32_t bytes_per = ((marker >> 3) & 3) + 1;
+    uint32_t frames = (marker & 7) + 1;
+    uint32_t index_size = 2 + frames * bytes_per;
+    if (index_size > len)
+        return VP9_CORRUPT;
+    uint8_t start_marker = 0;
+    d->read(d->ctx, off + len - index_size, &start_marker, 1);
+    if (start_marker != marker)
+        return VP9_CORRUPT;
+
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < frames; i++)
+    {
+        uint8_t szb[4] = {0, 0, 0, 0};
+        d->read(d->ctx, off + len - index_size + 1 + i * bytes_per, szb, bytes_per);
+        uint32_t sz = (uint32_t)szb[0] | ((uint32_t)szb[1] << 8) | ((uint32_t)szb[2] << 16) |
+                      ((uint32_t)szb[3] << 24);
+        if (sz == 0 || sz > len - index_size - total)
+            return VP9_CORRUPT;
+        sizes[i] = sz;
+        total += sz;
+    }
+    if (total != len - index_size)
+        return VP9_CORRUPT;
+    *count = frames;
+    return VP9_OK;
+}
+
 void vp9_ref_state_update(vp9_ref_state *refs, const vp9_header *h, uint32_t frame_id)
 {
     if (!refs || !h || h->show_existing)
