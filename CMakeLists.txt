@@ -8,9 +8,25 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 
+set(VP9TINY_CORE_SOURCES
+    src/bits/bits.c
+    src/frame/header.c
+    src/frame/superframe.c
+    src/frame/index.c
+    src/decode/probs.c
+    src/decode/mv.c
+    src/decode/ctx.c
+    src/decode/tokens.c
+    src/decode/block.c
+    src/decode/partition.c
+    src/decode/tile.c
+    src/decode/core.c
+    src/decode/resume.c
+)
+
 add_executable(vp9tiny
     src/host.c
-    src/vp9tiny.c
+    ${VP9TINY_CORE_SOURCES}
 )
 target_include_directories(vp9tiny PRIVATE src)
 
@@ -21,13 +37,17 @@ if(BUILD_TESTING)
     )
     add_executable(vp9tiny_test_frame_header
         tests/test_frame_header.c
-        src/vp9tiny.c
+        ${VP9TINY_CORE_SOURCES}
     )
     target_include_directories(vp9tiny_test_frame_header PRIVATE src)
     add_test(NAME vp9tiny_frame_header COMMAND vp9tiny_test_frame_header)
     add_test(
         NAME vp9tiny_row_checkpoints
         COMMAND vp9tiny_test_frame_header "${CMAKE_CURRENT_SOURCE_DIR}/clips/kf_128x96.ivf"
+    )
+    add_test(
+        NAME vp9tiny_inter_clip
+        COMMAND vp9tiny_test_frame_header "${CMAKE_CURRENT_SOURCE_DIR}/clips/inter_64x64.ivf" inter
     )
 endif()
 
@@ -55,7 +75,9 @@ if(VP9TINY_BUILD_LEAN)
 
     add_executable(vp9tiny-lean
         src/ref/host_lean.c
-        src/vp9tiny.c
+        ${VP9TINY_CORE_SOURCES}
+        src/recon/recon.c
+        src/recon/lean.c
         src/lf.c
         "${VPX_SRC}/vpx_dsp/inv_txfm.c"
         "${VPX_SRC}/vpx_dsp/intrapred.c"

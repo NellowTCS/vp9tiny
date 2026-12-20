@@ -38,12 +38,12 @@ extern "C"
         uint8_t ref_frame_idx[3], ref_frame_sign_bias[3];
         uint32_t ref_frame_id[3];
         int allow_high_precision_mv, interpolation_filter;
-        int refmode; /* 0=single,1=compound,2=select */
+        int refmode; /* 0=single,1=compound,2=select; set while parsing tile data */
         uint32_t w, h, mi_cols, mi_rows;
         uint32_t render_w, render_h;
         int lf_level, lf_sharp, base_q, dq[3], lossless;
-        int seg_enabled, seg_update_map;
-        uint8_t seg_tree[7];
+        int seg_enabled, seg_update_map, seg_temporal;
+        uint8_t seg_tree[7], seg_pred_prob[3];
         uint8_t seg_skip[8];
         uint32_t log2_tc, log2_tr;
         int reset_frame_context, refresh_ctx, parallel, ctx_idx;
@@ -150,6 +150,13 @@ extern "C"
                              uint32_t sizes[8],
                              uint32_t *count);
     int vp9_parse_intra_frame(vp9_dev *d, uint32_t off, uint32_t len, vp9_header *h, vp9_stats *s);
+    /* Parse tile data for any frame type; refs supplies sizes/ids for inter headers. */
+    int vp9_parse_frame_data(vp9_dev *d,
+                             uint32_t off,
+                             uint32_t len,
+                             const vp9_ref_state *refs,
+                             vp9_header *h,
+                             vp9_stats *s);
     typedef void (*vp9_sink)(
         void *u, int plane, int x, int y, int w, int h, const uint8_t *src, int stride);
     int vp9_lean_decode_intra(vp9_dev *d,

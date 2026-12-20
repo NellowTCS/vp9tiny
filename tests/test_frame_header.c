@@ -330,6 +330,73 @@ static int test_row_checkpoints(const char *path)
     return ok ? 0 : 1;
 }
 
+typedef struct
+{
+    uint32_t blocks, eob_sum, nz_blocks, tile_bytes, consumed;
+} FrameExpect;
+
+static int test_inter_clip(const char *path)
+{
+    static const FrameExpect expect[] = {
+        {16, 898, 20, 285, 285}, {11, 26, 16, 50, 50},   {14, 20, 20, 59, 59},
+        {11, 15, 15, 46, 46},    {10, 14, 13, 49, 49},   {5, 116, 15, 52, 51},
+        {7, 45, 11, 49, 48},     {5, 508, 13, 62, 62},   {5, 356, 14, 59, 59},
+        {7, 550, 14, 76, 76},    {28, 953, 77, 280, 280}, {10, 225, 21, 83, 82},
+    };
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 1;
+    if (fseek(f, 0, SEEK_END))
+    {
+        fclose(f);
+        return 1;
+    }
+    long file_size = ftell(f);
+    if (file_size < 44 || fseek(f, 0, SEEK_SET))
+    {
+        fclose(f);
+        return 1;
+    }
+    uint8_t *data = malloc((size_t)file_size);
+    if (!data || fread(data, 1, (size_t)file_size, f) != (size_t)file_size)
+    {
+        free(data);
+        fclose(f);
+        return 1;
+    }
+    fclose(f);
+    Memory mem = {data, (uint32_t)file_size, 0};
+    vp9_dev dev = {&mem, read_memory};
+    vp9_ref_state refs = {0};
+    uint32_t off = 32, fi = 0;
+    int ok = 1;
+    while (ok && off + 12 <= (uint32_t)file_size)
+    {
+        uint32_t sz = (uint32_t)data[off] | (uint32_t)data[off + 1] << 8 |
+                      (uint32_t)data[off + 2] << 16 | (uint32_t)data[off + 3] << 24;
+        uint32_t sizes[8] = {0}, count = 0;
+        ok = off + 12 + sz <= (uint32_t)file_size &&
+             vp9_parse_superframe(&dev, off + 12, sz, sizes, &count) == VP9_OK;
+        uint32_t inner = off + 12;
+        for (uint32_t j = 0; ok && j < count; j++)
+        {
+            vp9_header h;
+            vp9_stats s = {0};
+            ok = vp9_parse_frame(&dev, inner, sizes[j], &refs, &h) == VP9_OK && !h.show_existing &&
+                 vp9_parse_frame_data(&dev, inner, sizes[j], &refs, &h, &s) == VP9_OK;
+            ok = ok && fi < sizeof(expect) / sizeof(expect[0]) && s.over == 0 &&
+                 s.blocks == expect[fi].blocks && s.eob_sum == expect[fi].eob_sum &&
+                 s.nz_blocks == expect[fi].nz_blocks && s.tile_bytes == expect[fi].tile_bytes &&
+                 s.consumed == expect[fi].consumed;
+            inner += sizes[j];
+            fi++;
+        }
+        off += 12 + sz;
+    }
+    free(data);
+    return ok && fi == sizeof(expect) / sizeof(expect[0]) ? 0 : 1;
+}
+
 static int test_tiled_row_checkpoints(void)
 {
     for (int vertical = 0; vertical < 2; vertical++)
@@ -491,6 +558,8 @@ int main(int argc, char **argv)
     collector.fail = 1;
     CHECK(vp9_index_frame_tiles(&tile_dev, &tile_frame, collect_tile, &collector) == VP9_IO_ERROR);
     CHECK(test_tiled_row_checkpoints() == 0);
+    if (argc > 2 && strcmp(argv[2], "inter") == 0)
+        return test_inter_clip(argv[1]);
     if (argc > 1)
         return test_row_checkpoints(argv[1]);
     return 0;

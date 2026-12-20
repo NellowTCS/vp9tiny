@@ -74,7 +74,8 @@ int main(int argc, char **argv)
         for (int p = 1; p < 3; p++)
             for (int y = 0; y < ch; y++)
                 MD5_Update(&ctx, c.pl[p] + y * c.stride[1], (size_t)cw);
-        if (getenv("DUMPYUV") && fi == 0)
+        int dump_frame = getenv("DUMPYUV_FRAME") ? atoi(getenv("DUMPYUV_FRAME")) : 0;
+        if (getenv("DUMPYUV") && fi == dump_frame)
         {
             const char *path = getenv("DUMPYUV_PATH");
             if (!path || !*path)

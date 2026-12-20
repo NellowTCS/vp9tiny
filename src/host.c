@@ -24,20 +24,36 @@ static void print_frame(int i, const vp9_header *h, const vp9_stats *s, int e)
         printf("frame %d: show_existing slot=%u id=%u %ux%u\n", i, h->frame_to_show_map_idx,
                h->show_existing_frame_id, h->w, h->h);
     else
+    {
         printf("frame %d: %ux%u q=%d lf=%d key=%s intra_only=%s txmode=%d blocks=%u nzblk=%u "
                "eobsum=%u tile=%uB consumed=%uB over=%u\n",
                i, h->w, h->h, h->base_q, h->lf_level, h->key ? "true" : "false",
                h->intra_only ? "true" : "false", s->tx_mode, s->blocks, s->nz_blocks, s->eob_sum,
                s->tile_bytes, s->consumed, s->over);
+        if (getenv("VP9_DBG"))
+            printf("  show=%d err=%d refmode=%d refresh=%02x refidx=%u,%u,%u bias=%d,%d,%d "
+                   "interp=%d hp=%d ctx=%d reset=%d tiles=%u,%u\n",
+                   h->show, h->err_res, h->refmode, h->refresh_frame_flags, h->ref_frame_idx[0],
+                   h->ref_frame_idx[1], h->ref_frame_idx[2], h->ref_frame_sign_bias[0],
+                   h->ref_frame_sign_bias[1], h->ref_frame_sign_bias[2], h->interpolation_filter,
+                   h->allow_high_precision_mv, h->ctx_idx, h->reset_frame_context, h->log2_tc,
+                   h->log2_tr);
+    }
 }
 int main(int argc, char **argv)
 {
+    (void)argc;
     FILE *f = fopen(argv[1], "rb");
     fseek(f, 0, SEEK_END);
     size_t n = ftell(f);
     fseek(f, 0, SEEK_SET);
     uint8_t *buf = malloc(n);
-    fread(buf, 1, n, f);
+    if (!buf || fread(buf, 1, n, f) != n)
+    {
+        fclose(f);
+        free(buf);
+        return 1;
+    }
     fclose(f);
     Mem m = {buf, n};
     vp9_dev dev = {&m, rd};
@@ -63,8 +79,8 @@ int main(int argc, char **argv)
             vp9_header h;
             vp9_stats s = {0};
             e = vp9_parse_frame(&dev, inner_off, sizes[j], &refs, &h);
-            if (!e && !h.show_existing && (h.key || h.intra_only))
-                e = vp9_parse_intra_frame(&dev, inner_off, sizes[j], &h, &s);
+            if (!e && !h.show_existing)
+                e = vp9_parse_frame_data(&dev, inner_off, sizes[j], &refs, &h, &s);
             print_frame(i, &h, &s, e);
             inner_off += sizes[j];
             i++;

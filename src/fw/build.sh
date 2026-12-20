@@ -19,5 +19,9 @@ cd "$(dirname "$0")"
 
 "$ARM_CC" -mcpu=cortex-m0 -mthumb -Os -std=gnu99 -ffreestanding -fno-builtin -nostdlib -nostartfiles \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--undefined=hf_handler -Wl,--undefined=hf_c -Wl,-T,link.ld -DCLIP="\"$CLIP\"" \
-  main.c ../vp9tiny.c -lgcc -o "$OUTPUT"
+  main.c \
+  ../bits/bits.c ../frame/header.c ../frame/superframe.c ../frame/index.c \
+  ../decode/probs.c ../decode/mv.c ../decode/ctx.c ../decode/tokens.c \
+  ../decode/block.c ../decode/partition.c ../decode/tile.c ../decode/core.c ../decode/resume.c \
+  -lgcc -o "$OUTPUT"
 "$ARM_SIZE" "$OUTPUT"

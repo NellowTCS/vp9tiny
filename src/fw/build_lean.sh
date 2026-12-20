@@ -25,7 +25,11 @@ cd "$(dirname "$0")"
 "$ARM_CC" -mcpu=cortex-m0 -mthumb -Os -std=gnu99 -ffreestanding -fno-builtin -nostdlib -nostartfiles \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--undefined=hf_handler -Wl,--undefined=hf_c -Wl,-T,link_lean.ld -DNDEBUG -DVP9_RECON -DCLIP="\"$CLIP\"" "$@" \
   -I.. -I"$V" -I"$B" \
-  main_lean.c ../vp9tiny.c ../lf.c \
+  main_lean.c \
+  ../bits/bits.c ../frame/header.c ../frame/superframe.c ../frame/index.c \
+  ../decode/probs.c ../decode/mv.c ../decode/ctx.c ../decode/tokens.c \
+  ../decode/block.c ../decode/partition.c ../decode/tile.c ../decode/core.c ../decode/resume.c \
+  ../recon/recon.c ../recon/lean.c ../lf.c \
   "$V/vpx_dsp/inv_txfm.c" "$V/vpx_dsp/intrapred.c" "$V/vpx_dsp/loopfilter.c" "$V/vp9/common/vp9_idct.c" \
   -lgcc -o "$OUTPUT"
 "$ARM_SIZE" "$OUTPUT"

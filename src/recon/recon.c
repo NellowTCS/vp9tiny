@@ -2,8 +2,10 @@
    Prediction/transform kernels come from libvpx's vpx_dsp C code (bit-exact).
 */
 
-#include <stddef.h>
-#include <string.h>
+#include "recon.h"
+
+#include "tables.h"
+
 typedef void (*pred_fn)(uint8_t *dst, ptrdiff_t stride, const uint8_t *above, const uint8_t *left);
 #define DECL_PRED(n)                                                                               \
     void vpx_##n##_predictor_4x4_c(uint8_t *, ptrdiff_t, const uint8_t *, const uint8_t *);        \
@@ -56,37 +58,47 @@ static const uint8_t EXTEND_MODES[10] = {NEED_ABOVE | NEED_LEFT,
                                          NEED_AR,
                                          NEED_LEFT | NEED_ABOVE};
 
-#ifndef LEAN_PX
 static inline uint8_t get_px(Tile *t, int pl, int x, int y)
 {
-    return t->rc->pl[pl][y * t->rc->stride[pl] + x];
+    if (!t->lean)
+        return t->rc->pl[pl][y * t->rc->stride[pl] + x];
+    int xr = x - t->sbx, yr = y - t->sby;
+    if (yr >= 0 && xr >= 0)
+        return t->win[yr * t->wstride + xr];
+    if (yr < 0 && xr >= 0)
+        return t->above_line[x - t->above_x0];
+    if (xr < 0 && yr >= 0)
+        return t->left_line[yr];
+    return t->corner;
 }
+
 static inline uint8_t *dst_ptr(Tile *t, int pl, int x, int y)
 {
-    return t->rc->pl[pl] + y * t->rc->stride[pl] + x;
+    return t->lean ? t->win + (y - t->sby) * t->wstride + (x - t->sbx)
+                   : t->rc->pl[pl] + y * t->rc->stride[pl] + x;
 }
+
 static inline int dst_stride(Tile *t, int pl)
 {
-    return t->rc->stride[pl];
+    return t->lean ? t->wstride : t->rc->stride[pl];
 }
-#endif
 
-static void recon_predict(Tile *t,
-                          int pl,
-                          int tx,
-                          int row,
-                          int col,
-                          int n4w,
-                          uint32_t mr,
-                          uint32_t mc,
-                          int bs,
-                          const int *bmi,
-                          int ymode,
-                          int uvmode,
-                          int has_above,
-                          int has_left,
-                          int right_ext,
-                          int bottom_ext)
+void recon_predict(Tile *t,
+                   int pl,
+                   int tx,
+                   int row,
+                   int col,
+                   int n4w,
+                   uint32_t mr,
+                   uint32_t mc,
+                   int bs,
+                   const int *bmi,
+                   int ymode,
+                   int uvmode,
+                   int has_above,
+                   int has_left,
+                   int right_ext,
+                   int bottom_ext)
 {
     int ss = pl > 0;
     int px = (int)((mc * 8) >> ss) + col * 4, py = (int)((mr * 8) >> ss) + row * 4;
@@ -217,16 +229,16 @@ static void recon_predict(Tile *t,
         PRED[mode][tx](dst, stride, above_row, left_col);
 }
 
-static void recon_residual(Tile *t,
-                           int pl,
-                           int tx,
-                           int ttype,
-                           int row,
-                           int col,
-                           uint32_t mr,
-                           uint32_t mc,
-                           uint32_t eob,
-                           int seg)
+void recon_residual(Tile *t,
+                    int pl,
+                    int tx,
+                    int ttype,
+                    int row,
+                    int col,
+                    uint32_t mr,
+                    uint32_t mc,
+                    uint32_t eob,
+                    int seg)
 {
     int ss = pl > 0;
     int px = (int)((mc * 8) >> ss) + col * 4, py = (int)((mr * 8) >> ss) + row * 4;
