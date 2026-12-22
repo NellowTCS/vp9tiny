@@ -32,8 +32,8 @@ uint32_t tokens(Tile *t, int pl, int tx, int ttype, int ax, int ly, int wleft, i
     uint8_t a = 0, l = 0;
     for (i = 0; i < n; i++)
     {
-        a |= t->a_nz[pl][ax + i];
-        l |= t->l_nz[pl][(ly + i) & 15];
+        a |= t->band.nz[pl][ax + i];
+        l |= t->left.nz[pl][(ly + i) & 15];
     }
     int ctx = (a != 0) + (l != 0);
     const uint16_t *scan, *nb;
@@ -157,8 +157,8 @@ done:;
     uint8_t nz = c > 0;
     for (i = 0; i < n; i++)
     {
-        t->a_nz[pl][ax + i] = i < wleft ? nz : 0;
-        t->l_nz[pl][(ly + i) & 15] = nz;
+        t->band.nz[pl][ax + i] = i < wleft ? nz : 0;
+        t->left.nz[pl][(ly + i) & 15] = nz;
     }
     return (uint32_t)c;
 }

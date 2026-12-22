@@ -22,6 +22,6 @@ cd "$(dirname "$0")"
   main.c \
   ../bits/bits.c ../frame/header.c ../frame/superframe.c ../frame/index.c \
   ../decode/probs.c ../decode/mv.c ../decode/ctx.c ../decode/tokens.c \
-  ../decode/block.c ../decode/partition.c ../decode/tile.c ../decode/core.c ../decode/resume.c \
+  ../decode/block.c ../decode/partition.c ../decode/tile.c ../decode/core.c ../decode/resume.c ../decode/prebuffer.c \
   -lgcc -o "$OUTPUT"
 "$ARM_SIZE" "$OUTPUT"

@@ -20,11 +20,16 @@ enum { EIGHTTAP = 0, EIGHTTAP_SMOOTH = 1, EIGHTTAP_SHARP = 2, BILINEAR = 3, SWIT
 #include "lf.h"
 #endif
 
+/* Band width in MI units (compile-time). */
+#ifndef VP9_BAND_MI
 #ifdef LEAN_MAXW
-#define MAXW_MI (LEAN_MAXW / 8)
+#define VP9_BAND_MI (LEAN_MAXW / 8)
 #else
-#define MAXW_MI 64 /* up to 512px wide */
+#define VP9_BAND_MI 64
 #endif
+#endif
+
+#include "decode/band.h"
 
 /* probabilities for the current frame */
 typedef struct
@@ -57,27 +62,17 @@ typedef struct
 
 typedef struct { int16_t row, col; } MV;
 
+
 typedef struct
 {
     Bool b;
     const vp9_header *h;
     const Probs *p;
     int tx_mode;
-    uint32_t mi_col0, mi_row0; /* tile origin in frame MI units */
+    uint32_t mi_col0, mi_row0; /* tile/band origin in frame MI units */
     uint32_t frame_mi_cols, frame_mi_rows;
-    uint8_t a_part[MAXW_MI + 8], a_skip[MAXW_MI + 8], a_tx[MAXW_MI + 8], a_mode[2 * MAXW_MI + 16],
-        a_nz[3][2 * MAXW_MI + 16];
-    uint8_t l_part[8], l_skip[8], l_tx[8], l_mode[16], l_nz[3][16];
-    uint8_t a_seg_pred[MAXW_MI + 8], l_seg_pred[8];
-    /* inter context (compact, per 8x8 MI over current SB row) */
-    uint8_t a_ref0[MAXW_MI + 8], a_ref1[MAXW_MI + 8], a_isinter[MAXW_MI + 8];
-    uint8_t l_ref0[8], l_ref1[8], l_isinter[8];
-    uint8_t a_pred_mode[MAXW_MI + 8], l_pred_mode[8];
-    uint8_t a_interp[MAXW_MI + 8], l_interp[8];
-    int16_t a_mv0_row[MAXW_MI + 8], a_mv0_col[MAXW_MI + 8];
-    int16_t l_mv0_row[8], l_mv0_col[8];
-    int16_t a_mv1_row[MAXW_MI + 8], a_mv1_col[MAXW_MI + 8];
-    int16_t l_mv1_row[8], l_mv1_col[8];
+    RowBandCtx band; /* above-row context for one band (O(S) RAM) */
+    LeftCtx left;    /* left-column context for current SB row */
     int16_t coef[1024];
     vp9_stats st; /* token levels (signed); context derived from them, no separate token cache */
 #ifdef VP9_RECON

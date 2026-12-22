@@ -11,7 +11,7 @@ void decode_partition(Tile *t, uint32_t mr, uint32_t mc, int bsl)
         return;
     uint32_t n8 = 1u << bsl, hbs = n8 >> 1;
     int has_rows = (mr + hbs) < h->mi_rows, has_cols = (mc + hbs) < h->mi_cols;
-    int above = (t->a_part[mc] >> bsl) & 1, left = (t->l_part[mr & 7] >> bsl) & 1;
+    int above = (t->band.part[mc] >> bsl) & 1, left = (t->left.part[mr & 7] >> bsl) & 1;
     const uint8_t *pr = h->key
                             ? &KF_PARTITION_PROBS[((left * 2 + above) + bsl * 4) * 3]
                             : &t->p->partition[(left * 2 + above) + bsl * 4][0];
@@ -55,7 +55,7 @@ void decode_partition(Tile *t, uint32_t mr, uint32_t mc, int bsl)
     if (bsl == 0 || part != 3)
         for (uint32_t i = 0; i < n8; i++)
         {
-            t->a_part[mc + i] = PCTX[sub][0];
-            t->l_part[(((mr & 7) + i)) & 7] = PCTX[sub][1];
+            t->band.part[mc + i] = PCTX[sub][0];
+            t->left.part[(((mr & 7) + i)) & 7] = PCTX[sub][1];
         }
 }

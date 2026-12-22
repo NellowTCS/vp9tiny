@@ -22,6 +22,7 @@ set(VP9TINY_CORE_SOURCES
     src/decode/tile.c
     src/decode/core.c
     src/decode/resume.c
+    src/decode/prebuffer.c
 )
 
 add_executable(vp9tiny

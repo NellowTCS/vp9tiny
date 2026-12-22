@@ -28,7 +28,7 @@ int vp9_parse_intra_resume(
         checkpoint->tile_mi_row_start != mi_row_start ||
         checkpoint->mi_cols != mi_col_end - mi_col_start ||
         checkpoint->mi_rows != mi_row_end - mi_row_start ||
-        checkpoint->mi_cols > MAXW_MI ||
+        checkpoint->mi_cols > VP9_BAND_MI ||
         checkpoint->sb_row >= ((checkpoint->mi_rows + 7) >> 3) ||
         checkpoint->tx_mode < 0 || checkpoint->tx_mode > 4 ||
         checkpoint->above_partition_size != checkpoint->mi_cols + 8 ||
@@ -75,8 +75,8 @@ int vp9_parse_intra_resume(
     t.mi_row0 = checkpoint->tile_mi_row_start;
     t.frame_mi_cols = h->mi_cols;
     t.frame_mi_rows = h->mi_rows;
-    uint8_t *z = (uint8_t *)&t.a_part;
-    for (uint32_t i = 0; i < sizeof(Tile) - ((uint8_t *)&t.a_part - (uint8_t *)&t); i++)
+    uint8_t *z = (uint8_t *)&t.band.part;
+    for (uint32_t i = 0; i < sizeof(Tile) - ((uint8_t *)&t.band.part - (uint8_t *)&t); i++)
         z[i] = 0;
     t.b.d = d;
     t.b.value = checkpoint->bool_value;
@@ -99,34 +99,34 @@ int vp9_parse_intra_resume(
     t.st.tx_mode = tx_mode;
     for (uint32_t i = 0; i < checkpoint->above_partition_size; i++)
     {
-        t.a_part[i] = checkpoint->above_partition[i];
-        t.a_skip[i] = checkpoint->above_skip[i];
-        t.a_tx[i] = checkpoint->above_tx[i];
+        t.band.part[i] = checkpoint->above_partition[i];
+        t.band.skip[i] = checkpoint->above_skip[i];
+        t.band.tx[i] = checkpoint->above_tx[i];
     }
     for (uint32_t i = 0; i < checkpoint->above_mode_size; i++)
     {
-        t.a_mode[i] = checkpoint->above_mode[i];
+        t.band.mode[i] = checkpoint->above_mode[i];
         for (int p = 0; p < 3; p++)
-            t.a_nz[p][i] = checkpoint->above_nz[p][i];
+            t.band.nz[p][i] = checkpoint->above_nz[p][i];
     }
 
     for (uint32_t mr = checkpoint->sb_row << 3; mr < tile_header.mi_rows; mr += 8)
     {
         for (int i = 0; i < 8; i++)
         {
-            t.l_part[i] = t.l_skip[i] = t.l_tx[i] = 0;
-            t.l_seg_pred[i] = 0;
-            t.l_ref0[i] = t.l_ref1[i] = t.l_isinter[i] = 0;
-            t.l_pred_mode[i] = SWITCHABLE_FILTERS;
-            t.l_interp[i] = SWITCHABLE_FILTERS;
-            t.l_mv0_row[i] = t.l_mv0_col[i] = 0;
-            t.l_mv1_row[i] = t.l_mv1_col[i] = 0;
+            t.left.part[i] = t.left.skip[i] = t.left.tx[i] = 0;
+            t.left.seg_pred[i] = 0;
+            t.left.ref0[i] = t.left.ref1[i] = t.left.isinter[i] = 0;
+            t.left.pred_mode[i] = SWITCHABLE_FILTERS;
+            t.left.interp[i] = SWITCHABLE_FILTERS;
+            t.left.mv0_row[i] = t.left.mv0_col[i] = 0;
+            t.left.mv1_row[i] = t.left.mv1_col[i] = 0;
         }
         for (int i = 0; i < 16; i++)
-            t.l_mode[i] = 0;
+            t.left.mode[i] = 0;
         for (int p = 0; p < 3; p++)
             for (int i = 0; i < 16; i++)
-                t.l_nz[p][i] = 0;
+                t.left.nz[p][i] = 0;
         for (uint32_t mc = 0; mc < tile_header.mi_cols; mc += 8)
             decode_partition(&t, mr, mc, 3);
     }

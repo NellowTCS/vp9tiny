@@ -28,7 +28,7 @@ cd "$(dirname "$0")"
   main_lean.c \
   ../bits/bits.c ../frame/header.c ../frame/superframe.c ../frame/index.c \
   ../decode/probs.c ../decode/mv.c ../decode/ctx.c ../decode/tokens.c \
-  ../decode/block.c ../decode/partition.c ../decode/tile.c ../decode/core.c ../decode/resume.c \
+  ../decode/block.c ../decode/partition.c ../decode/tile.c ../decode/core.c ../decode/resume.c ../decode/prebuffer.c \
   ../recon/recon.c ../recon/lean.c ../lf.c \
   "$V/vpx_dsp/inv_txfm.c" "$V/vpx_dsp/intrapred.c" "$V/vpx_dsp/loopfilter.c" "$V/vp9/common/vp9_idct.c" \
   -lgcc -o "$OUTPUT"

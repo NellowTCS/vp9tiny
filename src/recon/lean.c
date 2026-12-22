@@ -29,31 +29,31 @@ static uint8_t g_lleft[128];     /* unfiltered right column of the left SB */
 typedef struct
 {
     Bool b;
-    uint8_t a_part[8], a_skip[8], a_tx[8], a_mode[16], a_nz[3][16], l_part[8], l_skip[8], l_tx[8],
-        l_mode[16], l_nz[3][16];
+    uint8_t part[8], skip[8], tx[8], mode[16], nz[3][16];
+    uint8_t l_part[8], l_skip[8], l_tx[8], l_mode[16], l_nz[3][16];
 } Ckpt;
 static void ck_save(Tile *t, Ckpt *k, int mc)
 {
     k->b = t->b;
     for (int i = 0; i < 8; i++)
     {
-        k->a_part[i] = t->a_part[mc + i];
-        k->a_skip[i] = t->a_skip[mc + i];
-        k->a_tx[i] = t->a_tx[mc + i];
-        k->l_part[i] = t->l_part[i];
-        k->l_skip[i] = t->l_skip[i];
-        k->l_tx[i] = t->l_tx[i];
+        k->part[i] = t->band.part[mc + i];
+        k->skip[i] = t->band.skip[mc + i];
+        k->tx[i] = t->band.tx[mc + i];
+        k->l_part[i] = t->left.part[i];
+        k->l_skip[i] = t->left.skip[i];
+        k->l_tx[i] = t->left.tx[i];
     }
     for (int i = 0; i < 16; i++)
     {
-        k->a_mode[i] = t->a_mode[2 * mc + i];
-        k->l_mode[i] = t->l_mode[i];
+        k->mode[i] = t->band.mode[2 * mc + i];
+        k->l_mode[i] = t->left.mode[i];
     }
     for (int p = 0; p < 3; p++)
         for (int i = 0; i < 16; i++)
         {
-            k->a_nz[p][i] = t->a_nz[p][((mc * 2) >> (p > 0)) + i];
-            k->l_nz[p][i] = t->l_nz[p][i];
+            k->nz[p][i] = t->band.nz[p][((mc * 2) >> (p > 0)) + i];
+            k->l_nz[p][i] = t->left.nz[p][i];
         }
 }
 static void ck_restore(Tile *t, const Ckpt *k, int mc)
@@ -61,23 +61,23 @@ static void ck_restore(Tile *t, const Ckpt *k, int mc)
     t->b = k->b;
     for (int i = 0; i < 8; i++)
     {
-        t->a_part[mc + i] = k->a_part[i];
-        t->a_skip[mc + i] = k->a_skip[i];
-        t->a_tx[mc + i] = k->a_tx[i];
-        t->l_part[i] = k->l_part[i];
-        t->l_skip[i] = k->l_skip[i];
-        t->l_tx[i] = k->l_tx[i];
+        t->band.part[mc + i] = k->part[i];
+        t->band.skip[mc + i] = k->skip[i];
+        t->band.tx[mc + i] = k->tx[i];
+        t->left.part[i] = k->l_part[i];
+        t->left.skip[i] = k->l_skip[i];
+        t->left.tx[i] = k->l_tx[i];
     }
     for (int i = 0; i < 16; i++)
     {
-        t->a_mode[2 * mc + i] = k->a_mode[i];
-        t->l_mode[i] = k->l_mode[i];
+        t->band.mode[2 * mc + i] = k->mode[i];
+        t->left.mode[i] = k->l_mode[i];
     }
     for (int p = 0; p < 3; p++)
         for (int i = 0; i < 16; i++)
         {
-            t->a_nz[p][((mc * 2) >> (p > 0)) + i] = k->a_nz[p][i];
-            t->l_nz[p][i] = k->l_nz[p][i];
+            t->band.nz[p][((mc * 2) >> (p > 0)) + i] = k->nz[p][i];
+            t->left.nz[p][i] = k->l_nz[p][i];
         }
 }
 void lean_run(Tile *t, const vp9_header *h, vp9_sink sink, void *su)
@@ -110,19 +110,19 @@ void lean_run(Tile *t, const vp9_header *h, vp9_sink sink, void *su)
     {
         for (int i = 0; i < 8; i++)
         {
-            t->l_part[i] = t->l_skip[i] = t->l_tx[i] = 0;
-            t->l_seg_pred[i] = 0;
-            t->l_ref0[i] = t->l_ref1[i] = t->l_isinter[i] = 0;
-            t->l_pred_mode[i] = SWITCHABLE_FILTERS;
-            t->l_interp[i] = SWITCHABLE_FILTERS;
-            t->l_mv0_row[i] = t->l_mv0_col[i] = 0;
-            t->l_mv1_row[i] = t->l_mv1_col[i] = 0;
+            t->left.part[i] = t->left.skip[i] = t->left.tx[i] = 0;
+            t->left.seg_pred[i] = 0;
+            t->left.ref0[i] = t->left.ref1[i] = t->left.isinter[i] = 0;
+            t->left.pred_mode[i] = SWITCHABLE_FILTERS;
+            t->left.interp[i] = SWITCHABLE_FILTERS;
+            t->left.mv0_row[i] = t->left.mv0_col[i] = 0;
+            t->left.mv1_row[i] = t->left.mv1_col[i] = 0;
         }
         for (int i = 0; i < 16; i++)
-            t->l_mode[i] = 0;
+            t->left.mode[i] = 0;
         for (int p2 = 0; p2 < 3; p2++)
             for (int i = 0; i < 16; i++)
-                t->l_nz[p2][i] = 0;
+                t->left.nz[p2][i] = 0;
         for (int i = 0; i < 3; i++)
             t->corner = 0;
         uint8_t corner_next[3] = {0, 0, 0}, corner_cur[3] = {0, 0, 0};

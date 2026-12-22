@@ -93,7 +93,7 @@ static int decode_frame(vp9_dev *d,
     /* Tiled decode (normal parse path): iterate tiles. */
     if (h->log2_tc || h->log2_tr)
     {
-        if (h->mi_cols > MAXW_MI && h->log2_tc == 0)
+        if (h->mi_cols > VP9_BAND_MI && h->log2_tc == 0)
             return VP9_TOO_WIDE;
         vp9_index_entry frame = {0};
         frame.frame_id = frame_id;
@@ -122,7 +122,7 @@ static int decode_frame(vp9_dev *d,
         return VP9_OK;
     }
 
-    if (h->mi_cols > MAXW_MI)
+    if (h->mi_cols > VP9_BAND_MI)
         return VP9_TOO_WIDE;
     Tile t;
     t.h = h;
@@ -131,8 +131,8 @@ static int decode_frame(vp9_dev *d,
     t.mi_col0 = t.mi_row0 = 0;
     t.frame_mi_cols = h->mi_cols;
     t.frame_mi_rows = h->mi_rows;
-    uint8_t *z = (uint8_t *)&t.a_part; /* zero the context arrays */
-    for (uint32_t i = 0; i < sizeof(Tile) - ((uint8_t *)&t.a_part - (uint8_t *)&t); i++)
+    uint8_t *z = (uint8_t *)&t.band.part; /* zero the context arrays */
+    for (uint32_t i = 0; i < sizeof(Tile) - ((uint8_t *)&t.band.part - (uint8_t *)&t); i++)
         z[i] = 0;
 #ifdef VP9_RECON
     t.rc = rc;
@@ -171,19 +171,19 @@ static int decode_frame(vp9_dev *d,
         {
             for (int i = 0; i < 8; i++)
             {
-                t.l_part[i] = t.l_skip[i] = t.l_tx[i] = 0;
-                t.l_seg_pred[i] = 0;
-                t.l_ref0[i] = t.l_ref1[i] = t.l_isinter[i] = 0;
-                t.l_pred_mode[i] = SWITCHABLE_FILTERS;
-                t.l_interp[i] = SWITCHABLE_FILTERS;
-                t.l_mv0_row[i] = t.l_mv0_col[i] = 0;
-                t.l_mv1_row[i] = t.l_mv1_col[i] = 0;
+                t.left.part[i] = t.left.skip[i] = t.left.tx[i] = 0;
+                t.left.seg_pred[i] = 0;
+                t.left.ref0[i] = t.left.ref1[i] = t.left.isinter[i] = 0;
+                t.left.pred_mode[i] = SWITCHABLE_FILTERS;
+                t.left.interp[i] = SWITCHABLE_FILTERS;
+                t.left.mv0_row[i] = t.left.mv0_col[i] = 0;
+                t.left.mv1_row[i] = t.left.mv1_col[i] = 0;
             }
             for (int i = 0; i < 16; i++)
-                t.l_mode[i] = 0;
+                t.left.mode[i] = 0;
             for (int p2 = 0; p2 < 3; p2++)
                 for (int i = 0; i < 16; i++)
-                    t.l_nz[p2][i] = 0;
+                    t.left.nz[p2][i] = 0;
             for (uint32_t mc = 0; mc < h->mi_cols; mc += 8)
                 decode_partition(&t, mr, mc, 3);
         }

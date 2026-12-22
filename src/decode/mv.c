@@ -71,27 +71,27 @@ int mi_ref_at(const Tile *t, int mr, int mc, int dr, int dc, MiRef *m)
     memset(m, 0, sizeof(*m));
     if (dr <= -1)
     {
-        m->inter = t->a_isinter[c];
-        m->ref0 = t->a_ref0[c];
-        m->ref1 = t->a_ref1[c];
-        m->mode = t->a_pred_mode[c];
-        m->interp = t->a_interp[c];
-        m->mv[0].row = t->a_mv0_row[c];
-        m->mv[0].col = t->a_mv0_col[c];
-        m->mv[1].row = t->a_mv1_row[c];
-        m->mv[1].col = t->a_mv1_col[c];
+        m->inter = t->band.isinter[c];
+        m->ref0 = t->band.ref0[c];
+        m->ref1 = t->band.ref1[c];
+        m->mode = t->band.pred_mode[c];
+        m->interp = t->band.interp[c];
+        m->mv[0].row = t->band.mv0_row[c];
+        m->mv[0].col = t->band.mv0_col[c];
+        m->mv[1].row = t->band.mv1_row[c];
+        m->mv[1].col = t->band.mv1_col[c];
     }
     else if (dc <= -1)
     {
-        m->inter = t->l_isinter[rr];
-        m->ref0 = t->l_ref0[rr];
-        m->ref1 = t->l_ref1[rr];
-        m->mode = t->l_pred_mode[rr];
-        m->interp = t->l_interp[rr];
-        m->mv[0].row = t->l_mv0_row[rr];
-        m->mv[0].col = t->l_mv0_col[rr];
-        m->mv[1].row = t->l_mv1_row[rr];
-        m->mv[1].col = t->l_mv1_col[rr];
+        m->inter = t->left.isinter[rr];
+        m->ref0 = t->left.ref0[rr];
+        m->ref1 = t->left.ref1[rr];
+        m->mode = t->left.pred_mode[rr];
+        m->interp = t->left.interp[rr];
+        m->mv[0].row = t->left.mv0_row[rr];
+        m->mv[0].col = t->left.mv0_col[rr];
+        m->mv[1].row = t->left.mv1_row[rr];
+        m->mv[1].col = t->left.mv1_col[rr];
     }
     else
         return 0;

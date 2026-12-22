@@ -33,16 +33,16 @@ void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
             seg = 0; /* last frame's map; zero after error-resilient reset */
         else if (inter_frame0 && h->seg_temporal)
         {
-            int pctx = (has_above ? t->a_seg_pred[mcl] : 0) + (has_left ? t->l_seg_pred[mrl] : 0);
+            int pctx = (has_above ? t->band.seg_pred[mcl] : 0) + (has_left ? t->left.seg_pred[mrl] : 0);
             int predicted = bool_read(&t->b, h->seg_pred_prob[pctx]);
             /* predicted segment id comes from the previous frame's map, which an
                error-resilient frame resets to zero (non-error-resilient streams
                need that map, not yet retained) */
             seg = predicted ? 0 : read_tree(&t->b, SEG_TREE, h->seg_tree);
             for (int x = 0; x < bw8; x++)
-                t->a_seg_pred[mcl + x] = (uint8_t)predicted;
+                t->band.seg_pred[mcl + x] = (uint8_t)predicted;
             for (int y = 0; y < bh8; y++)
-                t->l_seg_pred[(mrl + y) & 7] = (uint8_t)predicted;
+                t->left.seg_pred[(mrl + y) & 7] = (uint8_t)predicted;
         }
         else
             seg = read_tree(&t->b, SEG_TREE, h->seg_tree);
@@ -52,7 +52,7 @@ void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
         skip = 1;
     else
     {
-        int c = (has_above ? t->a_skip[mcl] : 0) + (has_left ? t->l_skip[mrl] : 0);
+        int c = (has_above ? t->band.skip[mcl] : 0) + (has_left ? t->left.skip[mrl] : 0);
         skip = bool_read(&t->b, t->p->skip[c]);
     }
 
@@ -68,8 +68,8 @@ void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
     int maxtx = MAXTX[bs], tx;
     if (t->tx_mode == 4 && bs >= 3 && (!skip || !is_inter))
     {
-        int a = (has_above && !t->a_skip[mcl]) ? t->a_tx[mcl] : maxtx;
-        int l = (has_left && !t->l_skip[mrl]) ? t->l_tx[mrl] : maxtx;
+        int a = (has_above && !t->band.skip[mcl]) ? t->band.tx[mcl] : maxtx;
+        int l = (has_left && !t->left.skip[mrl]) ? t->left.tx[mrl] : maxtx;
         int a2 = !has_above ? l : a, l2 = !has_left ? a : l;
         int ctx = (a2 + l2) > maxtx;
         uint8_t pr[3] = {0, 0, 0};
@@ -230,13 +230,13 @@ void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
     {
         if (bs >= 3)
         {
-            int m = read_mode(t, t->a_mode[2 * mcl], t->l_mode[2 * mrl], bs);
+            int m = read_mode(t, t->band.mode[2 * mcl], t->left.mode[2 * mrl], bs);
             bmi[0] = bmi[1] = bmi[2] = bmi[3] = m;
         }
         else
         {
-            int aa0 = t->a_mode[2 * mcl], aa1 = t->a_mode[2 * mcl + 1], ll0 = t->l_mode[2 * mrl],
-                ll1 = t->l_mode[2 * mrl + 1];
+            int aa0 = t->band.mode[2 * mcl], aa1 = t->band.mode[2 * mcl + 1], ll0 = t->left.mode[2 * mrl],
+                ll1 = t->left.mode[2 * mrl + 1];
             if (bs == 0)
             {
                 bmi[0] = read_mode(t, aa0, ll0, bs);
@@ -303,36 +303,36 @@ void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
 #endif
     for (i = 0; i < bw8; i++)
     {
-        t->a_skip[mcl + i] = (uint8_t)skip;
-        t->a_tx[mcl + i] = (uint8_t)tx;
-        t->a_mode[2 * (mcl + i)] = (uint8_t)bmi[2];
-        t->a_mode[2 * (mcl + i) + 1] = (uint8_t)bmi[3];
-        t->a_ref0[mcl + i] = (uint8_t)ref[0];
-        t->a_ref1[mcl + i] = (uint8_t)ref[1];
-        t->a_isinter[mcl + i] = (uint8_t)is_inter;
-        t->a_pred_mode[mcl + i] = (uint8_t)ymode;
-        t->a_interp[mcl + i] = (uint8_t)interp;
-        t->a_mv0_row[mcl + i] = mv[0].row;
-        t->a_mv0_col[mcl + i] = mv[0].col;
-        t->a_mv1_row[mcl + i] = mv[1].row;
-        t->a_mv1_col[mcl + i] = mv[1].col;
+        t->band.skip[mcl + i] = (uint8_t)skip;
+        t->band.tx[mcl + i] = (uint8_t)tx;
+        t->band.mode[2 * (mcl + i)] = (uint8_t)bmi[2];
+        t->band.mode[2 * (mcl + i) + 1] = (uint8_t)bmi[3];
+        t->band.ref0[mcl + i] = (uint8_t)ref[0];
+        t->band.ref1[mcl + i] = (uint8_t)ref[1];
+        t->band.isinter[mcl + i] = (uint8_t)is_inter;
+        t->band.pred_mode[mcl + i] = (uint8_t)ymode;
+        t->band.interp[mcl + i] = (uint8_t)interp;
+        t->band.mv0_row[mcl + i] = mv[0].row;
+        t->band.mv0_col[mcl + i] = mv[0].col;
+        t->band.mv1_row[mcl + i] = mv[1].row;
+        t->band.mv1_col[mcl + i] = mv[1].col;
     }
     for (i = 0; i < bh8; i++)
     {
         int r = (mrl + i) & 7;
-        t->l_skip[r] = (uint8_t)skip;
-        t->l_tx[r] = (uint8_t)tx;
-        t->l_mode[2 * r] = (uint8_t)bmi[1];
-        t->l_mode[2 * r + 1] = (uint8_t)bmi[3];
-        t->l_ref0[r] = (uint8_t)ref[0];
-        t->l_ref1[r] = (uint8_t)ref[1];
-        t->l_isinter[r] = (uint8_t)is_inter;
-        t->l_pred_mode[r] = (uint8_t)ymode;
-        t->l_interp[r] = (uint8_t)interp;
-        t->l_mv0_row[r] = mv[0].row;
-        t->l_mv0_col[r] = mv[0].col;
-        t->l_mv1_row[r] = mv[1].row;
-        t->l_mv1_col[r] = mv[1].col;
+        t->left.skip[r] = (uint8_t)skip;
+        t->left.tx[r] = (uint8_t)tx;
+        t->left.mode[2 * r] = (uint8_t)bmi[1];
+        t->left.mode[2 * r + 1] = (uint8_t)bmi[3];
+        t->left.ref0[r] = (uint8_t)ref[0];
+        t->left.ref1[r] = (uint8_t)ref[1];
+        t->left.isinter[r] = (uint8_t)is_inter;
+        t->left.pred_mode[r] = (uint8_t)ymode;
+        t->left.interp[r] = (uint8_t)interp;
+        t->left.mv0_row[r] = mv[0].row;
+        t->left.mv0_col[r] = mv[0].col;
+        t->left.mv1_row[r] = mv[1].row;
+        t->left.mv1_col[r] = mv[1].col;
     }
     int edge_c = (int)h->mi_cols - (int)mc - bw8, edge_r = (int)h->mi_rows - (int)mr - bh8;
     for (int pl = 0; pl < 3; pl++)
@@ -355,9 +355,9 @@ void decode_block(Tile *t, uint32_t mr, uint32_t mc, int bs)
         if (skip)
         {
             for (i = 0; i < n4w; i++)
-                t->a_nz[pl][x0 + i] = 0;
+                t->band.nz[pl][x0 + i] = 0;
             for (i = 0; i < n4h; i++)
-                t->l_nz[pl][(y0 + i) & 15] = 0;
+                t->left.nz[pl][(y0 + i) & 15] = 0;
         }
         for (int row = 0; row < mh; row += step)
             for (int col = 0; col < mw; col += step)
